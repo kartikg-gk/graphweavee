@@ -87,6 +87,7 @@ class TraceRead(ContractModel):
     execution_plan: dict = Field(description="Retrieval steps recorded for this question.")
     graph_payload: dict | list = Field(description="Graph evidence in the current or legacy format.")
     created_at: datetime
+    graph_id: str | None = None
 
 
 class ResultDocumentRead(ContractModel):
