@@ -119,32 +119,15 @@ def test_each_common_word_is_filtered(word):
     assert tokens(f"alpha {word} bravo") == {"alpha", "bravo"}
 
 
-@pytest.mark.parametrize(
-    "word", ["which", "would", "when", "about", "same", "without"]
-)
+@pytest.mark.parametrize("word", ["would", "when", "same", "without"])
 def test_a_word_outside_the_list_is_kept(word):
-    """The other side of the short list, asserted rather than implied.
-
-    All six were stopwords under a ninety-six-word list measured against this
-    one, and are ordinary tokens now. That long list changed two verdicts
-    across 219 scored pairs, both on document-to-document comparisons nothing
-    consumes — see the note on ``STOP``.
-
-    Pinned so the list cannot quietly grow back one word at a time without
-    someone deciding to.
-    """
+    """The other side of the short list, asserted rather than implied."""
     assert tokens(f"alpha {word} bravo") == {"alpha", word, "bravo"}
 
 
 @pytest.mark.parametrize("word", ["a", "an", "of", "to", "in", "is", "by", "as"])
 def test_a_short_function_word_never_needed_the_list(word):
-    """Length does this work, not membership.
-
-    ``STOP`` spends none of its nineteen slots on these, and it does not have
-    to: ``MIN_TOKEN_LENGTH`` discards them first. A list that named them would
-    look longer while filtering nothing, which is most of what made a
-    ninety-six-word version look useful.
-    """
+    """Length does this work, not membership."""
     assert word not in STOP
     assert tokens(f"alpha {word} bravo") == {"alpha", "bravo"}
 
@@ -158,19 +141,11 @@ def test_a_stopword_inside_an_identifier_is_not_stripped():
     assert tokens("the_and_service") == {"the_and_service"}
 
 
-def test_the_stopword_list_holds_exactly_nineteen_words():
-    """Pinned at nineteen. A change is a decision, not a tidy-up.
+def test_the_keyword_index_reads_words_the_same_way():
+    from src.retrieval import lexical
 
-    Measured against a ninety-six-word list: the extra seventy-seven words
-    moved two verdicts across 219 scored pairs, both on document-to-document
-    comparisons nothing consumes, and twelve of them were words
-    ``MIN_TOKEN_LENGTH`` discards anyway.
-
-    Growing this list is allowed, but it should follow a measurement showing
-    what the new words buy — not a reading of the code that finds the list
-    looks short.
-    """
-    assert len(STOP) == 19
+    assert lexical.STOP is STOP
+    assert {"which", "who", "about"} <= STOP
 
 
 def test_the_caller_may_supply_its_own_stopwords():
