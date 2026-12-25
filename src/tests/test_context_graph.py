@@ -1207,3 +1207,131 @@ def test_vector_extension_offline_reports_failure(monkeypatch):
     monkeypatch.setattr(module, "_vector_installed", False)
     assert module.install_vector_extension(fake) is False
     assert module._vector_installed is False
+
+
+def _unit(values):
+    norm = math.sqrt(sum(v * v for v in values))
+    return [v / norm for v in values]
+
+
+def test_a_search_trapped_in_identical_vectors_falls_back_to_an_exact_scan(graph, monkeypatch):
+    """When the index returns copies of one point, the exact scan answers instead.
+
+    The approximate index can get stuck in a cluster of entities sharing one
+    vector and return k copies of it, missing a closer entity outside (seen on
+    the FastAPI graph, where 81 commits share a vector; which queries get stuck
+    changes per process, so it cannot be provoked reliably here). The index
+    result is replaced with such a trapped one, and the search must still
+    return the closer entity.
+    """
+    for i in range(12):
+        graph.upsert_entity(f"dup-{i:02d}", "Update release notes", "Commit", embedding=basis(0))
+    closer = _unit([0.6, 0.8] + [0.0] * (EMBEDDING_DIMENSION - 2))
+    graph.upsert_entity("best", "release-notes.md", "File", embedding=closer)
+    graph.build_vector_index(rebuild=True)
+
+    real_query = graph.query
+
+    def trapped(cypher, params=None):
+        if "QUERY_VECTOR_INDEX" in cypher:
+            return [(f"dup-{i:02d}", "Update release notes", "Commit", None, 0.5) for i in range(params["k"])]
+        return real_query(cypher, params)
+
+    monkeypatch.setattr(graph, "query", trapped)
+    query = _unit([0.5, 0.86] + [0.0] * (EMBEDDING_DIMENSION - 2))
+    hits = graph.vector_search(query, k=10)
+
+    assert hits[0]["id"] == "best"
+    assert hits[0]["similarity"] > hits[1]["similarity"]
+
+
+def test_the_exact_scan_matches_the_index_row_shape(graph):
+    graph.upsert_entity("a", "a", "Person", embedding=basis(0))
+    graph.upsert_entity("b", "b", "Person", embedding=basis(1))
+    graph.build_vector_index(rebuild=True)
+    rows = graph._exact_search(basis(1), 2)
+    assert [row[0] for row in rows] == ["b", "a"]
+    assert rows[0][4] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_trap_detection():
+    from src.graphdb.context_graph import _trapped
+
+    row = lambda d: ("id", "l", "t", None, d)  # noqa: E731
+    assert _trapped([row(0.4)] * 10)
+    assert _trapped([row(0.1)] + [row(0.4)] * 5 + [row(0.5), row(0.6), row(0.7), row(0.8)])
+    assert not _trapped([row(0.1 * i) for i in range(10)])
+    assert not _trapped([row(0.4)])
+    assert not _trapped([])
+
+
+def test_edges_among_returns_only_edges_inside_the_set_strongest_first(graph):
+    for node_id in ("person:alice", "pr:7", "ticket:12", "pr:99"):
+        graph.upsert_entity(node_id, node_id, "PR", embedding=None)
+    graph.upsert_relationship("person:alice", "pr:7", "AUTHORED", 0.95)
+    graph.upsert_relationship("pr:7", "ticket:12", "RESOLVES", 0.92)
+    graph.upsert_relationship("person:alice", "pr:99", "AUTHORED", 0.95)
+
+    edges = graph.edges_among(["person:alice", "pr:7", "ticket:12"])
+
+    assert [(e["source"], e["relation"], e["target"]) for e in edges] == [
+        ("person:alice", "AUTHORED", "pr:7"),
+        ("pr:7", "RESOLVES", "ticket:12"),
+    ]
+    assert graph.edges_among(["person:alice"]) == []
+
+
+def test_a_stale_mark_is_stored_read_back_and_not_cleared_by_a_later_write(graph):
+    when = datetime(2024, 4, 1, tzinfo=timezone.utc)
+    for node_id in ("pr:5", "ticket:10"):
+        graph.upsert_entity(node_id, node_id, "PR", embedding=None)
+    graph.upsert_relationship("pr:5", "ticket:10", "RESOLVES", 0.92,
+                              stale_since=when, stale_why="reverted by #9")
+    graph.upsert_relationship("pr:5", "ticket:10", "RESOLVES", 0.92)
+
+    stored = graph.get_relationship("pr:5", "ticket:10")
+    assert (stored["stale_since"], stored["stale_why"]) == (when, "reverted by #9")
+    [among] = graph.edges_among(["pr:5", "ticket:10"])
+    assert (among["stale_since"], among["stale_why"]) == (when, "reverted by #9")
+
+
+def test_a_current_edge_has_no_stale_mark(graph):
+    for node_id in ("a", "b"):
+        graph.upsert_entity(node_id, node_id, "PR", embedding=None)
+    graph.upsert_relationship("a", "b", "AUTHORED")
+
+    stored = graph.get_relationship("a", "b")
+    assert stored["stale_since"] is None and stored["stale_why"] is None
+
+
+def test_migration_adds_the_stale_columns_to_an_old_edge_table(tmp_path):
+    store = ContextGraph(tmp_path / "old")
+    store.execute(f"CREATE NODE TABLE {NODE_TABLE}(id STRING PRIMARY KEY, label STRING, type STRING)")
+    store.execute(
+        f"CREATE REL TABLE {REL_TABLE}(FROM {NODE_TABLE} TO {NODE_TABLE}, "
+        f"confidence DOUBLE, relation STRING, ts INT64)"
+    )
+    try:
+        added = store.migrate()
+
+        assert f"{REL_TABLE}.stale_since" in added
+        assert f"{REL_TABLE}.stale_why" in added
+    finally:
+        store.close()
+
+
+def test_edges_of_returns_only_the_asked_relations_touching_the_set(graph):
+    for node_id in ("person:dave", "person:erin", "pr:7", "pr:8", "ticket:3"):
+        graph.upsert_entity(node_id, node_id, "PR", embedding=None)
+    graph.upsert_relationship("person:dave", "pr:7", "REVIEWED", 0.85)
+    graph.upsert_relationship("person:erin", "pr:7", "AUTHORED", 0.95)
+    graph.upsert_relationship("person:dave", "pr:8", "REVIEWED", 0.85)
+    graph.upsert_relationship("pr:7", "ticket:3", "RESOLVES", 0.92)
+
+    edges = graph.edges_of(["pr:7"], ["REVIEWED", "RESOLVES"])
+
+    assert [(e["source"], e["relation"], e["target"]) for e in edges] == [
+        ("pr:7", "RESOLVES", "ticket:3"),
+        ("person:dave", "REVIEWED", "pr:7"),
+    ]
+    assert graph.edges_of(["pr:7"], []) == []

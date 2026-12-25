@@ -196,6 +196,22 @@ def entity_id(entity) -> str:
     return f"{entity.type.lower()}:{entity.text.lower()}"
 
 
+def shared_number_target(target: str, known) -> str:
+    """Point a numbered reference at the pull request or issue that holds its number.
+
+    GitHub numbers pull requests and issues from one counter, so a bare
+    ``#3858`` read as a ticket may be pull request 3858. When only the other
+    kind was ingested, the mention belongs on that node; creating
+    ``ticket:3858`` beside ``pr:3858`` splits one thing into two, and a query
+    for the number then finds the empty duplicate.
+    """
+    kind, _, number = target.partition(":")
+    if target in known or kind not in ("ticket", "pr") or not number.isdigit():
+        return target
+    other = f"{'pr' if kind == 'ticket' else 'ticket'}:{number}"
+    return other if other in known else target
+
+
 def persist(
     store,
     builder,
@@ -245,6 +261,9 @@ def persist(
             edge["type"],
             confidence=edge.get("confidence"),
             timestamp=edge.get("timestamp"),
+            stale_since=edge.get("stale_since"),
+            stale_why=edge.get("stale_why"),
+            no_longer=edge.get("no_longer", ()),
         )
         stats.relationships += 1
         stats.per_relation[edge["type"]] = stats.per_relation.get(edge["type"], 0) + 1
@@ -291,7 +310,7 @@ def _write_documents(
                 canonical = resolver.add(entity)
                 if canonical.canonical != entity.text:
                     entity = replace(entity, text=canonical.canonical)
-            target = entity_id(entity)
+            target = shared_number_target(entity_id(entity), known)
 
             if target in known:
                 stats.mentions_to_existing += 1

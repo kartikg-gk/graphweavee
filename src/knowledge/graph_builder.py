@@ -89,6 +89,16 @@ _CLOSING_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# ``git revert`` writes this line into the message, with the full hash.
+_REVERTED_COMMIT = re.compile(r"This reverts commit ([0-9a-f]{7,40})", re.IGNORECASE)
+# The body of the pull request GitHub's "Revert" button opens.
+_REVERTED_PR = re.compile(r"^Reverts [\w.-]+/[\w.-]+#(\d+)", re.IGNORECASE | re.MULTILINE)
+
+#: Why a fact stopped holding. Written onto the edge beside the time it stopped.
+STALE_UNMERGED = "closed without merge"
+STALE_ISSUE_OPEN = "issue is still open"
+STALE_DISMISSED = "review dismissed"
+
 
 @dataclass
 class GraphStats:
@@ -107,6 +117,8 @@ class GraphStats:
     unresolved_references: int = 0
     orphan_associations: int = 0
     duplicate_edges_skipped: int = 0
+    #: Edges GitHub's own history says no longer hold (see ``_mark_stale``).
+    stale_edges: int = 0
     #: Per-pull-request enrichment calls that failed and were skipped. A graph
     #: that quietly lost a pull request's reviews looks identical to one that
     #: never had any, so the count travels with the graph.
@@ -150,6 +162,12 @@ class GraphBuilder:
         self._pull_request_authors: dict[str, str] = {}
         self._closings: list[tuple[str, int]] = []
         self._edge_keys: set[tuple[str, str, str]] = set()
+        self._merged: dict[str, datetime | None] = {}
+        self._closed: dict[str, datetime | None] = {}
+        self._reverts: list[tuple[str, str, datetime | None]] = []
+        self._file_moves: list[tuple[str, str, str, str | None]] = []
+        self._dismissed: set[tuple[str, str]] = set()
+        self._standing: set[tuple[str, str]] = set()
 
     # -- public entry point ------------------------------------------------
 
@@ -213,6 +231,7 @@ class GraphBuilder:
             self._add_changed_files(pr_number, files)
 
         self._add_closings()
+        self._mark_stale()
         return self.stats
 
     # -- one method per payload type ---------------------------------------
@@ -245,6 +264,11 @@ class GraphBuilder:
             url=pull_request.html_url,
         )
         self._pull_request_authors[node_id] = pull_request.user.login
+        self._merged[node_id] = pull_request.merged_at
+        self._closed[node_id] = pull_request.closed_at
+        if pull_request.merged_at is not None:
+            for number in _REVERTED_PR.findall(pull_request.body or ""):
+                self._reverts.append((node_id, _node_id("pr", int(number)), pull_request.merged_at))
         self._add_edge(
             self._add_user(pull_request.user), node_id, RELATION_AUTHORED, pull_request.created_at
         )
@@ -291,6 +315,8 @@ class GraphBuilder:
             )
         self._add_membership(node_id)
         self._note_closings(node_id, _closed_numbers(commit.commit.message))
+        for sha in _REVERTED_COMMIT.findall(commit.commit.message or ""):
+            self._reverts.append((node_id, f"commit:{sha.lower()}", timestamp))
         self.stats.commits += 1
 
     def _add_reviews(self, pr_number: int, reviews: Iterable[Review]) -> None:
@@ -316,6 +342,8 @@ class GraphBuilder:
                 state=review.state,
                 review_id=review.id,
             )
+            pair = (_node_id("person", review.user.login), target_id)
+            (self._dismissed if review.state.upper() == "DISMISSED" else self._standing).add(pair)
 
     def _add_changed_files(self, pr_number: int, files: Iterable[ChangedFile]) -> None:
         """Link a pull request to the files it changed."""
@@ -325,6 +353,10 @@ class GraphBuilder:
             if source_id not in self.nodes:
                 self.stats.orphan_associations += 1
                 continue
+            if changed.status in ("removed", "renamed"):
+                old = changed.previous_filename if changed.status == "renamed" else changed.filename
+                if old:
+                    self._file_moves.append((source_id, changed.status, old, changed.filename))
             self._add_edge(
                 source_id,
                 self._add_file(changed.filename),
@@ -461,4 +493,113 @@ class GraphBuilder:
             candidate = _node_id(prefix, number)
             if candidate in self.nodes:
                 return candidate
+        return None
+
+    # -- facts that no longer hold -----------------------------------------
+
+    def _end_edge(self, edge: dict, when: datetime | None, why: str) -> None:
+        """Mark one edge as no longer holding. The first reason found is kept."""
+        if edge.get("stale_why"):
+            return
+        edge["stale_since"] = when
+        edge["stale_why"] = why
+        self.stats.stale_edges += 1
+
+    def _mark_stale(self) -> None:
+        """Mark edges that later GitHub history contradicts.
+
+        Nothing is deleted: the edge stays, with the time it stopped holding
+        (``None`` when GitHub does not record one) and the reason. Every rule
+        reads only payloads this build already has.
+
+        * a pull request closed without merging resolved and changed nothing;
+        * a revert undoes what the reverted commit or pull request claimed;
+        * a closing claim from merged work is contradicted by an issue that is
+          still open;
+        * a file removed or renamed by merged work is no longer the file that
+          earlier pull requests touched.
+        """
+        outgoing: dict[str, list[dict]] = {}
+        for edge in self.edges:
+            outgoing.setdefault(edge["source"], []).append(edge)
+        undoable = (RELATION_RESOLVES, RELATION_TOUCHES)
+
+        for node_id, closed in self._closed.items():
+            if closed is not None and self._merged.get(node_id) is None:
+                for edge in outgoing.get(node_id, []):
+                    if edge["type"] in undoable:
+                        self._end_edge(edge, closed, STALE_UNMERGED)
+
+        for revert_id, target, when in self._reverts:
+            target_id = self._known_target(target)
+            if target_id is None or target_id == revert_id:
+                continue
+            if revert_id.startswith("pr:"):
+                why = f"reverted by #{self.nodes[revert_id]['number']}"
+            else:
+                why = f"reverted by {revert_id.split(':', 1)[1][:7]}"
+            for edge in outgoing.get(target_id, []):
+                if edge["type"] in undoable:
+                    self._end_edge(edge, when, why)
+
+        for edge in self.edges:
+            if edge["type"] != RELATION_RESOLVES:
+                continue
+            issue = self.nodes.get(edge["target"], {})
+            landed = edge["source"].startswith("commit:") or self._merged.get(edge["source"]) is not None
+            if landed and issue.get("type") == NODE_TICKET and issue.get("state") == "open":
+                self._end_edge(edge, None, STALE_ISSUE_OPEN)
+
+        for edge in self.edges:
+            # Only when every review that person left was dismissed: one dismissed
+            # review beside a standing one still leaves them a reviewer.
+            if edge["type"] == RELATION_REVIEWED and (edge["source"], edge["target"]) in self._dismissed \
+                    and (edge["source"], edge["target"]) not in self._standing:
+                # GitHub keeps no dismissal time on the review, so none is claimed.
+                self._end_edge(edge, None, STALE_DISMISSED)
+
+        for mover, status, old, new in self._file_moves:
+            moved_at = self._merged.get(mover)
+            if moved_at is None:
+                continue
+            number = self.nodes[mover]["number"]
+            why = f"file removed in #{number}" if status == "removed" else f"file renamed to {new} in #{number}"
+            for edge in self.edges:
+                if edge["type"] != RELATION_TOUCHES or edge["target"] != _node_id("file", old):
+                    continue
+                if edge["source"] == mover:
+                    continue
+                touched_at = self._merged.get(edge["source"])
+                if touched_at is not None and touched_at < moved_at:
+                    self._end_edge(edge, moved_at, why)
+
+        for edge in self.edges:
+            edge["no_longer"] = self._ruled_out(edge)
+
+    def _ruled_out(self, edge: dict) -> tuple[str, ...]:
+        """Stale reasons this build looked at and found untrue for ``edge``.
+
+        A stored graph is ingested into again, and some reasons end: an open
+        issue closes, a closed pull request is reopened, a reviewer reviews
+        again. Only a payload that shows it counts; an item outside this
+        build's window says nothing. A revert is an event, so it is never here.
+        """
+        source, target = edge["source"], edge["target"]
+        reasons = []
+        if source in self._closed and (self._closed[source] is None or self._merged.get(source) is not None):
+            reasons.append(STALE_UNMERGED)
+        if edge["type"] == RELATION_RESOLVES and self.nodes.get(target, {}).get("state") == "closed":
+            reasons.append(STALE_ISSUE_OPEN)
+        if edge["type"] == RELATION_REVIEWED and (source, target) in self._standing:
+            reasons.append(STALE_DISMISSED)
+        return tuple(reasons)
+
+    def _known_target(self, target: str) -> str | None:
+        """The node a revert names. A commit may be named by a hash prefix."""
+        if target in self.nodes:
+            return target
+        if target.startswith("commit:"):
+            matches = [node_id for node_id in self.nodes if node_id.startswith(target)]
+            if len(matches) == 1:
+                return matches[0]
         return None

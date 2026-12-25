@@ -270,12 +270,12 @@ def test_undated_nodes_keep_none_rather_than_zero():
 
 
 def test_every_relation_has_a_confidence():
-    assert CONFIDENCE[RELATION_AUTHORED] == 0.95
-    assert CONFIDENCE[RELATION_RESOLVES] == 0.92
-    assert CONFIDENCE[RELATION_REVIEWED] == 0.85
-    assert CONFIDENCE[RELATION_TOUCHES] == 0.80
-    assert CONFIDENCE[RELATION_PART_OF] == 0.80
-    assert CONFIDENCE[RELATION_REPORTED] == 0.75
+    assert CONFIDENCE[RELATION_AUTHORED] == 0.90
+    assert CONFIDENCE[RELATION_REVIEWED] == 0.88
+    assert CONFIDENCE[RELATION_REPORTED] == 0.86
+    assert CONFIDENCE[RELATION_RESOLVES] == 0.8
+    assert CONFIDENCE[RELATION_TOUCHES] == 0.6
+    assert CONFIDENCE[RELATION_PART_OF] == 0.4
 
 
 @pytest.mark.parametrize(
