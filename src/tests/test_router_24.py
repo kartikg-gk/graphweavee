@@ -55,15 +55,16 @@ def test_route_emits_the_exact_2_4_contract():
     assert set(trace["intent"]) == {"alpha", "beta", "type"}
     assert trace["intent"] == {"alpha": .15, "beta": .85, "type": "relational"}
     assert trace["execution_path"]["linked_seeds"] == ["linked"]
-    # Something is named, so traversal starts only there.
-    assert trace["execution_path"]["vector_seeds"] == ["linked"]
+    # The named node first, then the closest vectors of other types.
+    assert trace["execution_path"]["vector_seeds"] == ["linked", "v1", "v2"]
     assert set(trace["execution_path"]["graph_hops"][0]) == {
         "from_id", "to_id", "confidence", "relation"
     }
     assert trace["execution_path"]["graph_hops"][0]["relation"] == "CO_OCCURS"
     assert isinstance(trace["recency"]["applied"], list)
-    # linked, graph, v1, v2: the vector hits are still evaluated, only not walked from.
-    assert trace["metrics"]["total_nodes_evaluated"] == 4
+    # Two vector scores plus four graph scores (linked, v1, v2 as seeds, and
+    # graph); the vector seeds are counted on both sides, as the formula does.
+    assert trace["metrics"]["total_nodes_evaluated"] == 6
 
 
 def test_semantic_markers_and_query_bound_are_pinned():
@@ -79,7 +80,7 @@ def test_context_deduplicates_document_text_but_keeps_the_trace():
 
     context = router.build_context(response.results)
     assert context.count("shared evidence") == 1
-    assert "[Trace:" in context
+    assert "(its source text is listed below as [" in context
 
 
 def test_empty_and_whitespace_queries_still_run_vector_recall():
@@ -323,3 +324,14 @@ def test_a_semantic_marker_still_wins_over_a_name():
     assert classify("explain kevinjosethomas", named=True).intent == "semantic"
     assert classify("what did kevinjosethomas do", named=True).stage == "named"
     assert classify("who is kevinjosethomas", named=True).stage == "marker"
+
+
+def test_the_walk_starts_lead_and_their_neighbours_follow():
+    response = RetrievalRouter(Store(), Embedder(), extractor=Extractor()).route("who fixed #412?", 4)
+    ids = [row.id for row in response.results]
+    seeds = response.trace_log["execution_path"]["vector_seeds"]
+
+    # Every seed is ahead of the node reached from it; the relation stays in.
+    assert set(ids[: len(seeds)]) == set(seeds)
+    assert "graph" in ids
+    assert ids.index("graph") > ids.index("linked")

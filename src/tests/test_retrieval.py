@@ -139,15 +139,15 @@ def test_encode_and_search_are_timed_separately(store):
 
 
 def test_the_path_score_is_the_product_along_the_path(store):
-    """Two hops of known confidence: 0.95 * 0.80 = 0.76, not 1.75."""
+    """Two hops of known confidence multiply; they do not add."""
     chain(store)
 
     result = traverse(store, ["a"], max_hops=2)
     scores = {hit.id: hit.score for hit in result.hits}
 
-    assert scores["b"] == pytest.approx(0.95)
-    assert scores["c"] == pytest.approx(0.95 * 0.80)
-    assert scores["c"] != pytest.approx(0.95 + 0.80)
+    first, second = CONFIDENCE[RELATION_AUTHORED], CONFIDENCE[RELATION_TOUCHES]
+    assert scores["b"] == pytest.approx(first)
+    assert scores["c"] == pytest.approx(first * second)
 
 
 def test_a_node_reachable_by_two_paths_keeps_the_higher_score(store):
@@ -155,9 +155,9 @@ def test_a_node_reachable_by_two_paths_keeps_the_higher_score(store):
     node(store, "seed", "seed")
     node(store, "middle", "middle", "PR")
     node(store, "target", "target", "Ticket")
-    store.upsert_relationship("seed", "target", RELATION_REPORTED)   # 0.75
-    store.upsert_relationship("seed", "middle", RELATION_AUTHORED)   # 0.95
-    store.upsert_relationship("middle", "target", RELATION_AUTHORED)  # 0.95
+    store.upsert_relationship("seed", "target", RELATION_REPORTED, confidence=0.75)
+    store.upsert_relationship("seed", "middle", RELATION_AUTHORED, confidence=0.95)
+    store.upsert_relationship("middle", "target", RELATION_AUTHORED, confidence=0.95)
 
     result = traverse(store, ["seed"], max_hops=2)
     scores = {hit.id: hit.score for hit in result.hits}

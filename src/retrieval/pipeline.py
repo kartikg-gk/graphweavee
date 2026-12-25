@@ -37,10 +37,10 @@ from typing import Any
 
 from ..common.config import TOP_K_GRAPH, TOP_K_VECTOR, TOTAL_K
 from . import trace_log as trace_log_module
-from .fuse import FusedResult, attributes_for, fuse
+from .fuse import FusedResult, attributes_for, fuse, pin_exact
 from .graph_arm import GraphResult, traverse
 from .intent import Intent, classify
-from .seeds import SeedResult, select
+from .seeds import TIER_EXACT, SeedResult, select
 from .vector_arm import VectorResult, search
 
 
@@ -119,6 +119,8 @@ def retrieve(
         total_k=total_k,
         now=now,
     )
+    if seeds.tier == TIER_EXACT:
+        fused = pin_exact(fused, seeds.seeds, attributes_for(store, seeds.seeds))
 
     run = RetrievalRun(
         query=query,

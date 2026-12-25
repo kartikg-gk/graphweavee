@@ -128,6 +128,40 @@ def attributes_for(store, node_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
     return {row[0]: {"type": row[1], "timestamp": row[2]} for row in rows}
 
 
+def pin_exact(fused: FusedResult, seeds: Iterable[str], attributes=None) -> FusedResult:
+    """Put the entities a question named exactly at the top of the ranking.
+
+    Traversal leaves its seeds out of its results, which is right when a seed
+    is only a lead. When the question named the thing by number — "PR #3858" —
+    the seed is the answer, and a ranking without it hands the model the PR's
+    neighbours but not the PR. Pinned hits keep the arm scores they already
+    had; the total is lifted just above the current best so ordering by score
+    still holds.
+    """
+    seeds = list(dict.fromkeys(seeds))
+    if not seeds:
+        return fused
+    attributes = attributes or {}
+    existing = {hit.id: hit for hit in fused.hits}
+    top = max((hit.score for hit in fused.hits), default=0.0)
+    pinned = []
+    for offset, node_id in enumerate(seeds):
+        hit = existing.get(node_id)
+        attribute = attributes.get(node_id, {})
+        pinned.append(FusedHit(
+            id=node_id,
+            score=top + 1.0 + (len(seeds) - offset) * 1e-6,
+            vector_score=hit.vector_score if hit else 0.0,
+            graph_score=1.0,
+            decay=hit.decay if hit else 1.0,
+            node_type=hit.node_type if hit else attribute.get("type"),
+            age_days=hit.age_days if hit else None,
+        ))
+    rest = [hit for hit in fused.hits if hit.id not in set(seeds)]
+    fused.hits = (pinned + rest)[: max(len(fused.hits), len(pinned))]
+    return fused
+
+
 def fuse(
     vector_hits,
     graph_hits,

@@ -30,10 +30,11 @@ everywhere returns the graph ranked by nothing the walk contributed.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from ..common.config import SEED_MIN_SIM, SEED_TOP_N
+from ..common.config import ENTITY_PR, ENTITY_TICKET, SEED_MIN_SIM, SEED_TOP_N
 
 #: Which tier produced a seed. Recorded per run rather than derived, because
 #: "tier 1 never fires" and "tier 1 fires and finds nothing" look identical in
@@ -65,6 +66,30 @@ class SeedResult:
         return len(self.seeds)
 
 
+_NUMBER = re.compile(r"\d+")
+
+
+def numbered_nodes(store, entity) -> list[dict[str, Any]]:
+    """The pull request or issue a numbered reference names, found by id.
+
+    A pull request's label is its title, so "PR #3858" never matches a label.
+    The number is the identity: the kind the query said comes first, then the
+    other, since GitHub numbers both from one counter.
+    """
+    kind = getattr(entity, "type", None)
+    if kind not in (ENTITY_PR, ENTITY_TICKET) or not hasattr(store, "get_entity"):
+        return []
+    number = _NUMBER.search(entity.text)
+    if number is None:
+        return []
+    kinds = ("pr", "ticket") if kind == ENTITY_PR else ("ticket", "pr")
+    for kind in kinds:
+        found = store.get_entity(f"{kind}:{number.group(0)}")
+        if found:
+            return [found]
+    return []
+
+
 def exact_seeds(store, extractor: Extractor, query: str) -> tuple[list[str], int, int]:
     """Nodes whose label exactly matches an entity named in the query.
 
@@ -81,7 +106,7 @@ def exact_seeds(store, extractor: Extractor, query: str) -> tuple[list[str], int
     matched = 0
 
     for entity in entities:
-        found = store.find_by_label(entity.text)
+        found = numbered_nodes(store, entity) or store.find_by_label(entity.text)
         if found:
             matched += 1
         for row in found:
