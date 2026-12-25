@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 
 from graphrag.tracing import capture
-from graphrag.verify import context_of, similarity, verify
+from graphrag.verify import BASELINES, context_of, similarity, verify
 
 ITEMS = [
     {"id": "retry", "label": "Retry policy", "content": "Sessions retry failed requests with exponential backoff."},
@@ -35,6 +35,7 @@ class VerifyTests(unittest.TestCase):
         answers = iter([
             "Sessions retry with backoff.",                       # baseline
             "They retry failed calls, waiting longer each time.",  # same context, different words
+            "Sessions retry with backoff.",                       # same context, third time
             "Sessions retry, waiting longer each time.",           # without retry: drifted, but within noise
             "Sessions retry with backoff.",
             "Sessions retry with backoff.",
@@ -46,9 +47,9 @@ class VerifyTests(unittest.TestCase):
     def test_the_model_sees_every_item_but_the_removed_one(self):
         contexts = []
         verify(capture("q", ITEMS), lambda question, context: contexts.append(context) or "x")
-        self.assertEqual(len(contexts), len(ITEMS) + 2)
-        self.assertNotIn("Retry policy", contexts[2])
-        self.assertIn("Retry policy", contexts[3])
+        self.assertEqual(len(contexts), len(ITEMS) + BASELINES)
+        self.assertNotIn("Retry policy", contexts[BASELINES])
+        self.assertIn("Retry policy", contexts[BASELINES + 1])
 
     def test_similarity_bounds(self):
         self.assertEqual(similarity("a b c", "a b c"), 1.0)

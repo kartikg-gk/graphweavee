@@ -69,11 +69,19 @@ def _verify(args: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="graphweave verify",
         description="Re-ask the question with each retrieved item removed, and compare what the "
-                    "answer needed with the word-overlap verdict. Makes (items + 2) model calls.")
+                    "answer needed with the word-overlap verdict. Makes (items + baselines) model calls.")
     parser.add_argument("trace", type=Path)
+    parser.add_argument("--baselines", type=int, default=3,
+                        help="times the unchanged question is asked to set the noise floor (default 3)")
+    parser.add_argument("--meaning", action="store_true",
+                        help="also judge each change by meaning with a local embedding model "
+                             '(needs pip install "graphweave[embeddings]")')
     parser.add_argument("--model", default=os.environ.get("GRAPHWEAVE_VERIFY_MODEL", "google/gemini-2.5-flash-lite"))
     parser.add_argument("--base-url", default=os.environ.get("GRAPHWEAVE_VERIFY_BASE_URL"))
     options = parser.parse_args(args)
+    if options.baselines < 2:
+        print("--baselines must be at least 2", file=sys.stderr)
+        return 2
 
     key = (os.environ.get("GRAPHWEAVE_VERIFY_KEY") or os.environ.get("OPENROUTER_API_KEY")
            or os.environ.get("OPENAI_API_KEY"))
@@ -86,10 +94,18 @@ def _verify(args: list[str]) -> int:
         # A graphweave or OpenRouter key: OpenRouter, unless --base-url says otherwise.
         base_url = "https://openrouter.ai/api/v1"
     try:
-        from .verify import openai_ask, render, verify
+        from .verify import meaning_compare, openai_ask, render, verify
     except ImportError:
         print('graphweave verify needs the openai package: pip install "graphweave[verify]"', file=sys.stderr)
         return 1
+    compare = None
+    if options.meaning:
+        try:
+            import fastembed  # noqa: F401
+        except ImportError:
+            print('graphweave verify --meaning needs pip install "graphweave[embeddings]"', file=sys.stderr)
+            return 1
+        compare = meaning_compare()
     from .tracing.store import load
 
     try:
@@ -101,7 +117,8 @@ def _verify(args: list[str]) -> int:
         print("That trace has no retrieved items to check.", file=sys.stderr)
         return 1
     try:
-        result = verify(trace, openai_ask(options.model, api_key=key, base_url=base_url))
+        result = verify(trace, openai_ask(options.model, api_key=key, base_url=base_url),
+                        baselines=options.baselines, compare=compare)
     except Exception as exc:  # noqa: BLE001 - model or network failure, reported plainly
         print(f"graphweave verify: the model call failed: {exc}", file=sys.stderr)
         return 1
