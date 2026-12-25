@@ -219,7 +219,7 @@ def test_a_pull_request_closed_without_merging_is_ignored(client, plane, webhook
 def test_a_payload_with_no_repository_is_ignored(client, webhooks):
     response = deliver(client, "push", {"ref": "refs/heads/main"})
 
-    assert response.json() == {"status": "ignored", "reason": "no repository in payload"}
+    assert response.json() == {"status": "ignored", "reason": "the delivery names no repository"}
     assert webhooks.arming_calls == []
 
 
@@ -310,5 +310,5 @@ def test_an_empty_signed_body_is_read_as_an_empty_object(client, webhooks):
     )
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ignored", "reason": "no repository in payload"}
+    assert response.json() == {"status": "ignored", "reason": "the delivery names no repository"}
     assert webhooks.arming_calls == []

@@ -142,7 +142,7 @@ class FakeEngine:
     def warm(self):
         pass
 
-    def build_context(self, results):
+    def build_context(self, results, hops=None, question=None):
         return build_context(results)
 
     async def route_async(self, query, k=None, **kwargs):
@@ -257,12 +257,12 @@ def test_a_trace_is_the_router_response_with_context(client, engine):
     assert (first["score_total"], first["score_vector"], first["score_graph"]) == (0.9, 0.8, 0.95)
     assert first["age_days"] == 3.0
     assert first["documents"] == [{"doc_id": "doc:1", "content": "Fixed the login", "path": "https://x/1"}]
-    assert first["page_content"] == "Node: Fix login (PR)\n\nContext:\nFixed the login"
+    assert first["page_content"] == "PR #1 Fix login (PR)\n\nFixed the login"
     assert second["recency"] == 0.5123
     assert second["age_days"] is None
-    assert second["page_content"] == "Node: ada (Person)"
+    assert second["page_content"] == "ada (Person)"
     assert body["context"] == (
-        "GRAPH FACTS:\n- Fix login (PR)\n- ada (Person)\n\nSOURCE TEXT:\n[Fix login] Fixed the login"
+        "GRAPH FACTS:\n- PR #1 Fix login (PR)\n- ada (Person)\n\nSOURCE TEXT:\n[PR #1 Fix login] Fixed the login"
     )
     assert body["trace_log"] == trace_log()
 
@@ -336,13 +336,13 @@ def test_the_context_and_page_content_texts_are_exact():
     second = RoutedNode("b", None, None, 0.5, 0.5, 0.5, documents=[doc])
 
     assert build_context([first, second]) == (
-        "GRAPH FACTS:\n- Alpha (PR)\n- b (Unknown)\n  [Trace: b (Unknown) -> d1]"
+        "GRAPH FACTS:\n- Alpha (PR)\n- b (Unknown)\n  (its source text is listed below as [Alpha])"
         "\n\nSOURCE TEXT:\n[Alpha] shared text"
     )
-    assert format_page_content(first) == "Node: Alpha (PR)\n\nContext:\nshared text"
+    assert format_page_content(first) == "Alpha (PR)\n\nshared text"
     seen = {"d1"}
-    assert format_page_content(second, seen) == "Node: b (Unknown)\n\nContext:\n[Trace: b (Unknown) -> d1]"
-    assert format_page_content(RoutedNode("c", "C", "PR", 0, 0, 0)) == "Node: C (PR)"
+    assert format_page_content(second, seen) == "b (Unknown)\n\n(source d1, shown above)"
+    assert format_page_content(RoutedNode("c", "C", "PR", 0, 0, 0)) == "C (PR)"
 
 
 # ==========================================================================

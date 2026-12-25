@@ -20,6 +20,7 @@ import pytest
 from sqlalchemy import event
 from sqlmodel import select
 
+from src.common.relations import CONFIDENCE
 from src.models.database import control_plane_sessions, create_control_plane_engine
 from src.models.graph_store import (
     EntityEdge,
@@ -210,7 +211,7 @@ def test_entities_and_edges_both_reach_the_artifact(db, tmp_path):
     source, target, relation, confidence = relationships_in(output)[0]
     assert (source, target) == ("pr:1", "person:ada")
     # A mention the extractor was 0.9 sure of, priced as a mention.
-    assert confidence == pytest.approx(0.60 * 0.9)
+    assert confidence == pytest.approx(CONFIDENCE["MENTIONS"] * 0.9)
 
 
 @requires_store
@@ -235,8 +236,8 @@ def test_an_edges_kind_survives_the_compile(db, tmp_path):
     compile_artifact("org_1", db, output)
 
     stored = {(row[0], row[1]): (row[2], row[3]) for row in relationships_in(output)}
-    assert stored[("pr:1", "person:ada")] == ("AUTHORED_BY", pytest.approx(0.95))
-    assert stored[("pr:1", "svc:auth")] == ("MENTIONS", pytest.approx(0.60 * 0.4))
+    assert stored[("pr:1", "person:ada")] == ("AUTHORED_BY", pytest.approx(CONFIDENCE["AUTHORED_BY"]))
+    assert stored[("pr:1", "svc:auth")] == ("MENTIONS", pytest.approx(CONFIDENCE["MENTIONS"] * 0.4))
 
 
 @requires_store
@@ -253,25 +254,25 @@ def test_an_edge_with_no_recorded_kind_falls_back_to_the_generic_relation(db, tm
 
     (_, _, relation, confidence), = relationships_in(output)
     assert relation == ARTIFACT_RELATION
-    assert confidence == pytest.approx(0.35 * 0.5)
+    assert confidence == pytest.approx(CONFIDENCE["CO_OCCURS"] * 0.5)
 
 
 def test_an_authorship_is_priced_as_one():
-    assert edge_confidence("AUTHORED_BY", 1.0) == pytest.approx(0.95)
+    assert edge_confidence("AUTHORED_BY", 1.0) == pytest.approx(CONFIDENCE["AUTHORED_BY"])
 
 
 def test_a_mention_carries_the_extractors_certainty():
-    assert edge_confidence("MENTIONS", 0.5) == pytest.approx(0.3)
-    assert edge_confidence("MENTIONS", 1.0) == pytest.approx(0.60)
+    assert edge_confidence("MENTIONS", 0.5) == pytest.approx(CONFIDENCE["MENTIONS"] * 0.5)
+    assert edge_confidence("MENTIONS", 1.0) == pytest.approx(CONFIDENCE["MENTIONS"])
 
 
 def test_an_unpriced_relation_is_charged_the_lowest_price():
-    assert edge_confidence("SOMETHING_NEW", 1.0) == pytest.approx(0.35)
-    assert edge_confidence(None, 1.0) == pytest.approx(0.35)
+    assert edge_confidence("SOMETHING_NEW", 1.0) == pytest.approx(CONFIDENCE["CO_OCCURS"])
+    assert edge_confidence(None, 1.0) == pytest.approx(CONFIDENCE["CO_OCCURS"])
 
 
 def test_a_row_with_no_weight_counts_as_certain():
-    assert edge_confidence("AUTHORED_BY", None) == pytest.approx(0.95)
+    assert edge_confidence("AUTHORED_BY", None) == pytest.approx(CONFIDENCE["AUTHORED_BY"])
 
 
 def test_ingested_edges_no_longer_all_score_the_same():
@@ -640,8 +641,8 @@ def test_a_compiled_tenant_graph_ranks_by_what_connects_things(db, tmp_path):
         store.close()
 
     assert len({round(score, 6) for score in scores.values()}) > 1
-    assert scores["person:ada"] == pytest.approx(0.95)
-    assert scores["svc:auth"] == pytest.approx(0.60)
+    assert scores["person:ada"] == pytest.approx(CONFIDENCE["AUTHORED_BY"])
+    assert scores["svc:auth"] == pytest.approx(CONFIDENCE["MENTIONS"])
     assert scores["pr:2"] > scores["pr:3"]
 
 

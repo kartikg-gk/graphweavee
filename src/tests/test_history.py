@@ -538,7 +538,7 @@ def _query_client(monkeypatch, engine, *, retrieved=None):
         def warm(self):
             pass
 
-        def build_context(self, results):
+        def build_context(self, results, hops=None, question=None):
             return ""
 
         async def route_async(self, query, k=None):

@@ -23,7 +23,6 @@ from src.models.graph_store import (
     EntityEdge,
     EntityNode,
     create_graph_store_schema,
-    reset_schema_guard,
 )
 from src.worker.ingest import (
     ENTITY_PREFIX,
@@ -111,10 +110,8 @@ def db(engine):
 
 @pytest.fixture(autouse=True)
 def clean_module_state():
-    reset_schema_guard()
     reset_defaults()
     yield
-    reset_schema_guard()
     reset_defaults()
 
 
@@ -662,7 +659,7 @@ def test_resolves_is_priced():
     from src.common.config import CONFIDENCE
     from src.common.relations import RELATION_RESOLVES
 
-    assert CONFIDENCE[RELATION_RESOLVES] == 0.92
+    assert CONFIDENCE[RELATION_RESOLVES] == 0.8
 
 
 # ==========================================================================

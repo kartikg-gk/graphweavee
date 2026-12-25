@@ -131,7 +131,7 @@ class FakeEngine:
         if self.warm_error is not None:
             raise self.warm_error
 
-    def build_context(self, results):
+    def build_context(self, results, hops=None, question=None):
         return build_context(results)
 
     async def route_async(self, query, k=None, **kwargs):
@@ -277,7 +277,7 @@ def test_shared_text_is_written_once_in_the_context():
         context = client.post("/api/trace", json={"query": "q"}).json()["context"]
 
     assert context.count("shared prose") == 1
-    assert "[Trace: ticket:2 (PR) -> doc:pr:1:0]" in context
+    assert "(its source text is listed below as [PR #1])" in context
 
 
 def test_a_result_with_no_prose_reports_an_empty_list_not_a_missing_key():
