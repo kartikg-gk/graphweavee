@@ -30,7 +30,6 @@ from src.models.graph_store import (
     EntityNode,
     create_graph_store_schema,
     ensure_graph_store_schema,
-    reset_schema_guard,
     upsert_edges,
     upsert_nodes,
 )
@@ -58,14 +57,6 @@ def sessions(engine):
 def db(sessions):
     with sessions() as open_session:
         yield open_session
-
-
-@pytest.fixture(autouse=True)
-def clean_guard():
-    """The per-process guard is module state; no test may inherit it."""
-    reset_schema_guard()
-    yield
-    reset_schema_guard()
 
 
 def node(org_id="org_1", node_id="pr:41", **overrides):
@@ -298,26 +289,19 @@ def test_the_guard_reports_that_it_did_nothing_the_second_time(tmp_path):
         made.dispose()
 
 
-def test_the_guard_can_be_forgotten(tmp_path):
-    """A process that changed database has to be able to ask again."""
+def test_the_guard_sets_up_each_database_it_is_given(tmp_path):
+    """Remembering one database must not leave the next without its tables."""
     first = create_control_plane_engine(tmp_path / "one.db")
     second = create_control_plane_engine(tmp_path / "two.db")
     try:
         assert ensure_graph_store_schema(first) is True
-        # Without forgetting, the second database never gets its tables.
-        assert ensure_graph_store_schema(second) is False
-        assert inspect(second).get_table_names() == []
-
-        reset_schema_guard()
-
         assert ensure_graph_store_schema(second) is True
-        assert set(inspect(second).get_table_names()) == {
-            "entity_nodes",
-            "entity_edges",
-        }
+        assert set(inspect(second).get_table_names()) == {"entity_nodes", "entity_edges"}
+        assert ensure_graph_store_schema(first) is False
     finally:
         first.dispose()
         second.dispose()
+
 
 
 # ==========================================================================
