@@ -20,8 +20,6 @@ const edges: TraceEdge[] = [
 
 export const sampleTrace: TraceState = {
   id: "sample-trace-frontend", query: "Who corrected the authentication regression?",
-  computedAt: "2026-09-19T00:00:00Z", weights: { vector: 0.2, graph: 0.8, intent: "relational" },
-  confidence: { score: 0.91, uncertainty: 0.04, rationale: "Sample trace for offline development." },
-  steps: [], metrics: { queryTimeSec: 0.24, nodesEvaluated: 6 }, graph: layoutGraph(nodes, edges),
+  graph: layoutGraph(nodes, edges),
   context: "Generic local development fixture derived from the frontend API fixture shape.",
 };

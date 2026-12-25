@@ -20,12 +20,7 @@ export interface HostIdentity { userId: string | null; email: string | null; rea
 export const EMPTY_TRACE: TraceState = {
   id: "idle-trace",
   query: "",
-  computedAt: new Date(0).toISOString(),
   graph: { nodes: [], edges: [] },
-  steps: [],
-  weights: { vector: 0.5, graph: 0.5, intent: "conceptual" },
-  confidence: { score: 0, uncertainty: 0, rationale: "No query yet." },
-  metrics: { queryTimeSec: 0 },
 };
 
 export const LOCAL_PRESETS = [

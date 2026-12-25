@@ -71,7 +71,6 @@ export function layoutGraph(
     nodes: nodes.map((node) => ({
       ...node,
       position: linked.get(node.id) ?? shelved.get(node.id) ?? node.position,
-      orphan: !linked.has(node.id),
     })),
     edges: drawable,
   };
