@@ -61,6 +61,10 @@ On 20 questions and 171 retrieved items, the word-overlap marks agreed with leav
 
 The map shows the pull requests, issues, commits and people behind the answer and how they connect. Below it, **Retrieved vs used** marks which items the answer actually draws on, then the steps taken and the answer itself. Open a folder instead of a file to switch between saved questions.
 
+In hosted Studio, use **Settings → Connect OpenRouter** to pay for answers and summaries with your own OpenRouter credits. The **How it works** section below it opens recorded demo traces without making a model request.
+
+To enable connections when self-hosting, configure Clerk, the history database, and `GRAPHRAG_ENCRYPTION_MASTER_KEY`. Set `GRAPHRAG_OPENROUTER_CALLBACK_URL` to your Studio Settings URL, such as `http://localhost:5173/settings` for local development. The backend creates the connection tables on startup. `GRAPHRAG_OPENROUTER_MODEL` selects the model used with connected accounts. Live retrieval uses local intent rules in this mode. Disconnecting removes GraphWeave's copy of the key, and you can revoke the key in OpenRouter.
+
 ## What the numbers mean
 
 | Number | Meaning |

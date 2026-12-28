@@ -99,7 +99,19 @@ class TraceLog(_Numbered, table=True):
     retrieval_steps: dict = Field(default_factory=dict, sa_column=Column(JSON))
 
 
-HISTORY_MODELS = (User, ChatSession, TraceLog)
+class OpenRouterConnection(SQLModel, table=True):
+    user_id: str = Field(primary_key=True)
+    encrypted_key: str
+
+
+class OpenRouterAuthorization(SQLModel, table=True):
+    user_id: str = Field(primary_key=True)
+    state: str
+    encrypted_verifier: str
+    expires_at: int
+
+
+HISTORY_MODELS = (User, ChatSession, TraceLog, OpenRouterConnection, OpenRouterAuthorization)
 HISTORY_TABLES = tuple(model.__table__ for model in HISTORY_MODELS)
 
 

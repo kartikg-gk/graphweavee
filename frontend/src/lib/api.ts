@@ -167,7 +167,11 @@ async function rawRequest(path: string, init: RequestInit = {}): Promise<Respons
     ...init,
     headers: await headersFor(init),
   });
-  if (!response.ok) throw httpError(path, response);
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { detail?: unknown } | null;
+    if (typeof body?.detail === "string") throw new ApiError(body.detail, response.status);
+    throw httpError(path, response);
+  }
   return response;
 }
 
@@ -214,26 +218,33 @@ export function fetchHealth(): Promise<ApiHealthResponse> {
   return request<ApiHealthResponse>("/api/health");
 }
 
-const summaryCache = new Map<string, string>();
-const answerCache = new Map<string, string>();
-
-export async function summarize(key: string, text: string): Promise<ApiSummaryResponse> {
-  const cached = summaryCache.get(key);
-  if (cached) return { summary: cached, cached: true };
-  const response = await post<ApiSummaryResponse>("/api/summarize", { key, text });
-  if (response.summary) summaryCache.set(key, response.summary);
-  return response;
+export interface OpenRouterStatus {
+  enabled: boolean;
+  connected: boolean;
 }
 
-const answerKey = (query: string, context: string) => JSON.stringify([query, context]);
+export function openRouterStatus(): Promise<OpenRouterStatus> {
+  return request("/api/openrouter");
+}
 
-export async function answer(query: string, context: string): Promise<ApiAnswerResponse> {
-  const key = answerKey(query, context);
-  const cached = answerCache.get(key);
-  if (cached) return { answer: cached, cached: true };
-  const response = await post<ApiAnswerResponse>("/api/answer", { query, context });
-  if (response.answer) answerCache.set(key, response.answer);
-  return response;
+export function connectOpenRouter(): Promise<{ authorization_url: string }> {
+  return post("/api/openrouter/connect", {});
+}
+
+export function completeOpenRouter(code: string, state: string): Promise<{ connected: boolean }> {
+  return post("/api/openrouter/complete", { code, state });
+}
+
+export async function disconnectOpenRouter(): Promise<void> {
+  await rawRequest("/api/openrouter", { method: "DELETE" });
+}
+
+export function summarize(key: string, text: string): Promise<ApiSummaryResponse> {
+  return post("/api/summarize", { key, text });
+}
+
+export function answer(query: string, context: string): Promise<ApiAnswerResponse> {
+  return post("/api/answer", { query, context });
 }
 
 export async function streamAnswer(
@@ -241,12 +252,6 @@ export async function streamAnswer(
   context: string,
   onToken: (text: string) => void,
 ): Promise<string> {
-  const key = answerKey(query, context);
-  const cached = answerCache.get(key);
-  if (cached) {
-    onToken(cached);
-    return cached;
-  }
   const response = await rawRequest("/api/answer/stream", {
     method: "POST",
     body: JSON.stringify({ query, context, stream_events: true }),
@@ -266,17 +271,21 @@ export async function streamAnswer(
     } else if (event.type === "done") completed = true;
     else if (event.type === "error") throw new Error(event.text || "Answer generation failed.");
   };
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    pending += decoder.decode(value, { stream: true });
-    const lines = pending.split("\n");
-    pending = lines.pop() ?? "";
-    for (const line of lines) consume(line);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      pending += decoder.decode(value, { stream: true });
+      const lines = pending.split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) consume(line);
+    }
+    consume(pending + decoder.decode());
+  } finally {
+    if (!completed) await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
   }
-  consume(pending + decoder.decode());
   if (!completed || !cumulative.trim()) throw new Error("Answer stream ended before completion.");
-  answerCache.set(key, cumulative);
   return cumulative;
 }
 

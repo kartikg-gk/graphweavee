@@ -3,6 +3,7 @@ import { Check, GitBranch, History, LoaderCircle, MessageSquare, Plus, RotateCw 
 import { useNavigate } from "react-router-dom";
 
 import { useStudio } from "@/contexts/StudioContext";
+import { OpenRouterSettings } from "@/components/auth/OpenRouterSettings";
 import type { TraceRecord } from "@/lib/api";
 
 function PageFrame({ title, action, children }: { title: string; action?: React.ReactNode; children: React.ReactNode }) {
@@ -80,5 +81,6 @@ export function SettingsPage() {
       <div className="grid gap-2 p-5 sm:grid-cols-[160px_1fr]"><dt className="text-ink-muted">API base</dt><dd className="break-all font-mono text-ink">{apiBase}</dd></div>
       <div className="grid items-center gap-2 p-5 sm:grid-cols-[160px_1fr]"><dt className="text-ink-muted">Theme</dt><dd><button type="button" className="page-action" onClick={toggleTheme}>{theme === "dark" ? "Dark" : "Light"} · Toggle</button></dd></div>
     </dl>
+    <OpenRouterSettings />
   </PageFrame>;
 }
