@@ -49,14 +49,14 @@ def test_control_plane_uses_exact_table_and_field_names():
         "podassignment",
         "apikey",
     }
-    assert "desired_artifact_id" in Organization.model_fields
-    assert {"last_synced_cursor", "last_synced_at", "github_token"} <= set(
+    assert "serving_snapshot_id" in Organization.model_fields
+    assert {"sync_checkpoint", "last_synced_at", "github_token"} <= set(
         Repository.model_fields
     )
-    assert {"s3_uri", "checksum_sha256", "built_by_job_id"} <= set(
+    assert {"s3_uri", "checksum_sha256", "originating_build_id"} <= set(
         GraphArtifact.model_fields
     )
-    assert {"produced_artifact_id", "cursor_to"} <= set(IngestJob.model_fields)
+    assert {"completed_checkpoint"} <= set(IngestJob.model_fields)
 
     targets = {
         foreign_key.target_fullname

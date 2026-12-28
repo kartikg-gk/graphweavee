@@ -542,12 +542,12 @@ def _query_client(monkeypatch, engine, *, retrieved=None):
             return ""
 
         async def route_async(self, query, k=None):
-            from src.retrieval.response import RouterResponse, RoutedNode
+            from src.retrieval.response import RetrievalResult, RankedEntity
             (retrieved if retrieved is not None else []).append(query)
             hit = FakeHit()
-            node = RoutedNode(hit.id, hit.id, "PR", hit.score, hit.vector_score,
-                              hit.graph_score, hit.decay, hit.age_days, [])
-            return RouterResponse(query, [node], FakeRun.trace_log)
+            node = RankedEntity(id=hit.id, label=hit.id, type="PR", score_total=hit.score, score_vector=hit.vector_score,
+                              score_graph=hit.graph_score, recency=hit.decay, age_days=hit.age_days, documents=[])
+            return RetrievalResult(query, [node], FakeRun.trace_log)
 
         async def retrieve_async(self, query, k=None):
             (retrieved if retrieved is not None else []).append(query)

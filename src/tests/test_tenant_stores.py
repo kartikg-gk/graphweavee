@@ -139,11 +139,11 @@ class FakeEngine:
         return ""
 
     async def route_async(self, query, k=None, **kwargs):
-        from src.retrieval.response import RouterResponse, RoutedNode
-        node = RoutedNode(self.node_id, self.node_id, "PR", .5, .5, 0.0)
+        from src.retrieval.response import RetrievalResult, RankedEntity
+        node = RankedEntity(id=self.node_id, label=self.node_id, type="PR", score_total=.5, score_vector=.5, score_graph=0.0)
         from src.tests.contract_fixtures import trace_log
 
-        return RouterResponse(query, [node], trace_log())
+        return RetrievalResult(query, [node], trace_log())
 
     async def retrieve_async(self, query, k=None, **kwargs):
         """Mirrors the facade: the count is positional and may be unset."""

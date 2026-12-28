@@ -173,13 +173,13 @@ def compile_artifact(
         # Every node before any edge: an edge whose target has not been
         # written yet has nothing to attach to.
         for node in _stream(db, EntityNode, EntityNode.node_id, org_id, batch_size):
-            properties = node.properties or {}
+            properties = node.entity_metadata or {}
             store.upsert_entity(
                 node.node_id,
                 node.name,
                 node.label,
                 timestamp=_created_at(properties),
-                embedding=node.embedding,
+                embedding=node.semantic_vector,
             )
             entities += 1
             text = _document_text(properties)

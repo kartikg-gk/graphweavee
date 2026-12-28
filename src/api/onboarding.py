@@ -170,7 +170,7 @@ def provision(payload: ProvisionRequest) -> ProvisionResponse:
                     provider_repo_id=payload.repo_name,
                     name=payload.repo_name,
                     default_branch="main",
-                    last_synced_cursor=None,
+                    sync_checkpoint=None,
                     status="active",
                     created_at=now,
                 )

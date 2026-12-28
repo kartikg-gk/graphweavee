@@ -318,8 +318,8 @@ def test_a_node_round_trips_with_its_payload_and_vector(db):
     assert stored.label == "PR"
     assert stored.name == "the auth change"
     assert stored.repo_id == "repo_1"
-    assert stored.properties == {"state": "merged"}
-    assert stored.embedding == [0.1, 0.2, 0.3]
+    assert stored.entity_metadata == {"state": "merged"}
+    assert stored.semantic_vector == [0.1, 0.2, 0.3]
 
 
 def test_upserting_the_same_node_refreshes_rather_than_duplicating(db):
@@ -348,8 +348,8 @@ def test_upserting_the_same_node_refreshes_rather_than_duplicating(db):
 
     stored = rows[0]
     assert stored.name == "the auth change, revised"
-    assert stored.properties == {"state": "closed"}
-    assert stored.embedding == [0.9, 0.8, 0.7]
+    assert stored.entity_metadata == {"state": "closed"}
+    assert stored.semantic_vector == [0.9, 0.8, 0.7]
     assert stored.updated_at == LATER
     # When it was first seen is not overwritten by learning about it again.
     assert stored.created_at == NOW

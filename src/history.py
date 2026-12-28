@@ -200,12 +200,12 @@ def list_traces(
             id=row.id,
             session_id=row.session_id,
             query=row.query,
-            execution_plan=row.execution_plan,
-            graph_payload=_graph_results(row.graph_payload),
+            execution_plan=row.retrieval_steps,
+            graph_payload=_graph_results(row.evidence),
             created_at=row.created_at,
-            graph_id=_graph_id(row.graph_payload),
-            answer=_answer(row.graph_payload),
-            answer_status=_answer_status(row.graph_payload),
+            graph_id=_graph_id(row.evidence),
+            answer=_answer(row.evidence),
+            answer_status=_answer_status(row.evidence),
         )
         for row in rows
     ]
@@ -264,8 +264,8 @@ def persist_trace(
     With ``graph_id`` the payload is stored beside the graph it came from.
     """
     def write(db: Session) -> str:
-        row = TraceLog(session_id=session_id, query=query, execution_plan=execution_plan)
-        row.graph_payload = {"results": graph_payload, "graph_id": graph_id} if graph_id else graph_payload
+        row = TraceLog(session_id=session_id, query=query, retrieval_steps=execution_plan)
+        row.evidence = {"results": graph_payload, "graph_id": graph_id} if graph_id else graph_payload
         db.add(row)
         db.commit()
         return row.id
@@ -283,7 +283,7 @@ def save_trace_answer(
         if row is None:
             raise SessionNotAvailable(trace_id)
         _owned(db, row.session_id, user_id)
-        payload = row.graph_payload
+        payload = row.evidence
         if isinstance(payload, dict) and "results" in payload and (
             "graph_id" in payload or "answer_status" in payload
         ):
@@ -291,16 +291,16 @@ def save_trace_answer(
         else:
             stored = {"results": payload}
         stored.update(answer=answer, answer_status="complete")
-        row.graph_payload = stored
+        row.evidence = stored
         db.add(row)
         db.commit()
         db.refresh(row)
         return TraceRecord(
             id=row.id, session_id=row.session_id, query=row.query,
-            execution_plan=row.execution_plan,
-            graph_payload=_graph_results(row.graph_payload),
-            created_at=row.created_at, graph_id=_graph_id(row.graph_payload),
-            answer=_answer(row.graph_payload), answer_status=_answer_status(row.graph_payload),
+            execution_plan=row.retrieval_steps,
+            graph_payload=_graph_results(row.evidence),
+            created_at=row.created_at, graph_id=_graph_id(row.evidence),
+            answer=_answer(row.evidence), answer_status=_answer_status(row.evidence),
         )
 
 

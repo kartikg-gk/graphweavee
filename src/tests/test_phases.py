@@ -170,7 +170,7 @@ def repository(db, repo_id="repo_1", *, org_id="org_1", cursor=None, name=None):
             provider_repo_id=repo_id,
             name=name or f"acme/{repo_id}",
             status="active",
-            last_synced_cursor=cursor,
+            sync_checkpoint=cursor,
             created_at=NOW,
         )
     )
@@ -257,7 +257,7 @@ def test_cursors_do_not_advance_when_registration_fails(db, storage, monkeypatch
     monkeypatch.undo()
     db.rollback()
 
-    stored = {row.repo_id: row.last_synced_cursor for row in db.exec(select(Repository)).all()}
+    stored = {row.repo_id: row.sync_checkpoint for row in db.exec(select(Repository)).all()}
 
     assert stored == {
         "repo_1": "2026-08-01T00:00:00+00:00",
@@ -265,7 +265,7 @@ def test_cursors_do_not_advance_when_registration_fails(db, storage, monkeypatch
     }
     # And nothing was published either.
     assert db.exec(select(GraphArtifact)).all() == []
-    assert db.get(Organization, "org_1").desired_artifact_id is None
+    assert db.get(Organization, "org_1").serving_snapshot_id is None
 
 
 def test_cursors_advance_for_every_repository_on_success(db, storage):
@@ -279,8 +279,8 @@ def test_cursors_advance_for_every_repository_on_success(db, storage):
 
     stored = {row.repo_id: row for row in db.exec(select(Repository)).all()}
 
-    assert stored["repo_1"].last_synced_cursor == "2026-08-09T12:00:00+00:00"
-    assert stored["repo_2"].last_synced_cursor == "2026-08-09T12:00:00+00:00"
+    assert stored["repo_1"].sync_checkpoint == "2026-08-09T12:00:00+00:00"
+    assert stored["repo_2"].sync_checkpoint == "2026-08-09T12:00:00+00:00"
     assert stored["repo_1"].last_synced_at == NOW
     # Each repository was read from its own stored cursor, not a shared one.
     assert ingest.calls == [
@@ -302,8 +302,8 @@ def test_the_registration_and_the_cursors_are_one_transaction(db, storage):
         organisation = reading.get(Organization, "org_1")
 
     assert artifact.artifact_id == summary.artifact_id
-    assert organisation.desired_artifact_id == artifact.artifact_id
-    assert repo.last_synced_cursor == "2026-08-05T00:00:00+00:00"
+    assert organisation.serving_snapshot_id == artifact.artifact_id
+    assert repo.sync_checkpoint == "2026-08-05T00:00:00+00:00"
 
 
 # ==========================================================================
@@ -326,11 +326,10 @@ def test_a_full_run_registers_an_artifact_and_points_the_organisation_at_it(
     assert artifact.status == ARTIFACT_READY
     assert artifact.entity_count == 5
     assert artifact.size_bytes == len(b"a compiled graph")
-    assert artifact.built_by_job_id is not None
-    job = db.get(IngestJob, artifact.built_by_job_id)
-    assert job.produced_artifact_id == artifact.artifact_id
-    assert job.cursor_to == "2026-08-05T00:00:00+00:00"
-    assert db.get(Organization, "org_1").desired_artifact_id == artifact.artifact_id
+    assert artifact.originating_build_id is not None
+    job = db.get(IngestJob, artifact.originating_build_id)
+    assert job.completed_checkpoint == "2026-08-05T00:00:00+00:00"
+    assert db.get(Organization, "org_1").serving_snapshot_id == artifact.artifact_id
     assert db.get(Organization, "org_1").updated_at == NOW
 
     assert summary == CompileSummary(
@@ -437,7 +436,7 @@ def test_the_previous_artifact_is_superseded(db, storage):
 
     assert artifacts[first.artifact_id].status == ARTIFACT_SUPERSEDED
     assert artifacts[second.artifact_id].status == ARTIFACT_READY
-    assert db.get(Organization, "org_1").desired_artifact_id == second.artifact_id
+    assert db.get(Organization, "org_1").serving_snapshot_id == second.artifact_id
 
 
 def test_an_already_superseded_artifact_is_left_alone(db, storage):
@@ -458,7 +457,7 @@ def test_an_already_superseded_artifact_is_left_alone(db, storage):
     )
     db.commit()
     organisation = db.get(Organization, "org_1")
-    organisation.desired_artifact_id = "art_old"
+    organisation.serving_snapshot_id = "art_old"
     db.commit()
 
     run(db, storage)
@@ -481,7 +480,7 @@ def test_a_failed_artifact_is_not_marked_superseded(db, storage):
         )
     )
     db.commit()
-    db.get(Organization, "org_1").desired_artifact_id = "art_broken"
+    db.get(Organization, "org_1").serving_snapshot_id = "art_broken"
     db.commit()
 
     run(db, storage)
@@ -505,7 +504,7 @@ def test_an_active_artifact_is_superseded_too(db, storage):
         )
     )
     db.commit()
-    db.get(Organization, "org_1").desired_artifact_id = "art_serving"
+    db.get(Organization, "org_1").serving_snapshot_id = "art_serving"
     db.commit()
 
     run(db, storage)
@@ -659,7 +658,7 @@ def test_no_changes_anywhere_compiles_nothing(db, storage, caplog):
     # Nothing was built and nothing was published.
     assert compiler.calls == []
     assert db.exec(select(GraphArtifact)).all() == []
-    assert db.get(Organization, "org_1").desired_artifact_id is None
+    assert db.get(Organization, "org_1").serving_snapshot_id is None
     assert "nothing to compile" in caplog.text
 
 

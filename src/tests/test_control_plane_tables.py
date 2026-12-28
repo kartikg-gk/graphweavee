@@ -31,7 +31,6 @@ from src.models.control_plane import (
     CONTROL_PLANE_TABLES,
     GraphArtifact,
     IngestJob,
-    JOB_ARTIFACT_FK,
     JOB_COMPLETED,
     JOB_FAILED,
     JOB_IN_FLIGHT,
@@ -103,8 +102,7 @@ def _job(session, job_id, org_id="org_1", *, status=JOB_QUEUED):
             org_id=org_id,
             trigger="manual",
             status=status,
-            cursor_from="c0",
-            cursor_to="c9",
+            completed_checkpoint="c9",
             queued_at=NOW,
         )
     )
@@ -270,13 +268,12 @@ def test_every_reference_between_these_tables_is_declared(engine):
 
     assert declared == {
         ("apikey", "org_id", "organization"),
-        ("organization", "desired_artifact_id", "graphartifact"),
+        ("organization", "serving_snapshot_id", "graphartifact"),
         ("repository", "org_id", "organization"),
         ("graphartifact", "org_id", "organization"),
-        ("graphartifact", "built_by_job_id", "ingestjob"),
+        ("graphartifact", "originating_build_id", "ingestjob"),
         ("ingestjob", "org_id", "organization"),
         ("ingestjob", "repo_id", "repository"),
-        ("ingestjob", "produced_artifact_id", "graphartifact"),
         ("podassignment", "pod_id", "pod"),
         ("podassignment", "org_id", "organization"),
         ("podassignment", "artifact_id", "graphartifact"),
@@ -333,12 +330,12 @@ def test_every_declared_reference_is_indexed(engine):
             assert column in indexed or column in primary, f"{table}.{column}"
 
 
-def test_the_three_circular_references_exist_after_creation(engine):
+def test_the_two_circular_references_exist_after_creation(engine):
     """The cycle is declared, not dropped to make creation work.
 
     An organisation names the artifact it intends to serve, an artifact names
-    the build that produced it, and that build names the artifact it produced.
-    All three survive schema creation, under the names this project chose.
+    the build that produced it.
+    Both survive schema creation, under the names this project chose.
     """
     inspector = inspect(engine)
     found = {
@@ -350,10 +347,10 @@ def test_the_three_circular_references_exist_after_creation(engine):
     assert set(CIRCULAR_FOREIGN_KEYS) <= found
 
 
-def test_the_three_circular_references_are_added_after_the_tables():
+def test_the_two_circular_references_are_added_after_the_tables():
     """On a server dialect they arrive as their own statements.
 
-    This is what makes the cycle creatable at all: none of the three is part
+    This is what makes the cycle creatable at all: neither is part
     of either table's creation, so no ordering problem exists. Checked by
     compiling the tables for the dialect the deployment runs on — the tables
     themselves must not carry these constraints.
@@ -418,15 +415,7 @@ def test_an_artifact_for_an_unknown_organisation_is_rejected(session):
 
 
 def test_the_cycle_is_written_in_order(session):
-    """Organisation, artifact and build, each naming the next.
-
-    There is no simultaneous write here and none is needed. All three of the
-    circular columns are nullable, so the cycle is closed by writing in an
-    order that exists: the build first, then the artifact that names it, then
-    the organisation pointed at that artifact. Every reference is checked as
-    its statement runs, which is what the schema declares — the three are
-    ordered at *creation* time only.
-    """
+    """Publish an existing snapshot and keep its build provenance on the snapshot."""
     _organization(session, "org_1")
     _job(session, "job_1")
 
@@ -439,23 +428,21 @@ def test_the_cycle_is_written_in_order(session):
             checksum_sha256="abc",
             size_bytes=10,
             entity_count=16,
-            built_by_job_id="job_1",
+            originating_build_id="job_1",
             created_at=NOW,
         )
     )
     session.flush()
 
-    session.get(IngestJob, "job_1").produced_artifact_id = "art_1"
-    session.get(Organization, "org_1").desired_artifact_id = "art_1"
+    session.get(Organization, "org_1").serving_snapshot_id = "art_1"
     session.commit()
 
     organization = session.get(Organization, "org_1")
     artifact = session.get(GraphArtifact, "art_1")
     job = session.get(IngestJob, "job_1")
 
-    assert organization.desired_artifact_id == "art_1"
-    assert artifact.built_by_job_id == "job_1"
-    assert job.produced_artifact_id == "art_1"
+    assert organization.serving_snapshot_id == "art_1"
+    assert artifact.originating_build_id == "job_1"
 
 
 # --------------------------------------------------------------------------
@@ -471,7 +458,7 @@ def test_an_organization_row_round_trips(session):
     assert row.plan == "team"
     # The intent pointer starts empty. A tenant with nothing built for it is a
     # tenant with nothing to serve, not a tenant pointing at nothing.
-    assert row.desired_artifact_id is None
+    assert row.serving_snapshot_id is None
 
 
 def test_a_repository_row_round_trips(session):
@@ -484,7 +471,7 @@ def test_a_repository_row_round_trips(session):
             provider_repo_id="12345",
             name="acme/widgets",
             default_branch="main",
-            last_synced_cursor="cur",
+            sync_checkpoint="cur",
             last_synced_at=NOW,
             status="active",
             created_at=NOW,
@@ -513,7 +500,7 @@ def test_an_artifact_row_defaults_to_building(session):
 
     row = session.get(GraphArtifact, "art_1")
     assert row.status == ARTIFACT_BUILDING
-    assert row.built_by_job_id is None
+    assert row.originating_build_id is None
 
 
 def test_a_job_row_defaults_to_queued(session):

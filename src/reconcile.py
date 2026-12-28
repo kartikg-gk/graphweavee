@@ -16,7 +16,7 @@ summary; no clock, no environment, no waiting.
 Intent and reality
 ------------------
 
-An organisation's ``desired_artifact_id`` is what it is **supposed** to be
+An organisation's ``serving_snapshot_id`` is what it is **supposed** to be
 serving. An assignment's ``artifact_id`` is what this process **has**. The
 pass looks at every organisation assigned here and acts only where those two
 differ. Where they agree it does nothing at all — no download, no open, no
@@ -168,7 +168,7 @@ def reconcile(
         ).all()
 
         for assignment, organization in assignments:
-            intended = organization.desired_artifact_id
+            intended = organization.serving_snapshot_id
             loaded = assignment.artifact_id
 
             if intended is None or intended == loaded:
@@ -229,7 +229,7 @@ def reconcile(
                 artifact.status = ARTIFACT_ACTIVE
             # The build that produced this is over, and the row that says so
             # is what frees the tenant for its next one.
-            _retire_job(db, artifact.built_by_job_id)
+            _retire_job(db, artifact.originating_build_id)
             # Per tenant, so a later failure does not undo this one.
             db.commit()
 

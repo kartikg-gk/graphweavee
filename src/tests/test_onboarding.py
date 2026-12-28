@@ -160,7 +160,7 @@ def test_provisioning_writes_one_row_in_each_table(client, plane):
     assert (repository.name, repository.default_branch, repository.status) == (
         "acme/widgets", "main", "active",
     )
-    assert repository.last_synced_cursor is None
+    assert repository.sync_checkpoint is None
 
     assignment = assignments[0]
     assert (assignment.pod_id, assignment.org_id, assignment.load_status) == (

@@ -240,11 +240,11 @@ def test_an_item_produces_itself_its_author_and_an_authorship_edge(db):
     assert pull_request.label == "PR"
     assert pull_request.name == "PullRequest #41"
     assert pull_request.repo_id == "repo_1"
-    assert pull_request.properties["title"] == "the auth change"
-    assert pull_request.properties["author"] == "ada"
-    assert pull_request.properties["merged"] is True
-    assert pull_request.properties["url"].endswith("/41")
-    assert pull_request.properties["source_id"] == 1041
+    assert pull_request.entity_metadata["title"] == "the auth change"
+    assert pull_request.entity_metadata["author"] == "ada"
+    assert pull_request.entity_metadata["merged"] is True
+    assert pull_request.entity_metadata["url"].endswith("/41")
+    assert pull_request.entity_metadata["source_id"] == 1041
 
     author = stored[person]
     assert author.label == "Person"
@@ -527,7 +527,7 @@ def test_ingesting_the_same_item_twice_refreshes_rather_than_duplicating(db):
     ).all()
 
     assert len(rows) == 1
-    assert rows[0].properties["title"] == "after"
+    assert rows[0].entity_metadata["title"] == "after"
 
 
 def test_the_schema_guard_is_used_rather_than_the_full_call(db, monkeypatch):
@@ -600,8 +600,8 @@ def test_an_item_keeps_its_body_and_when_it_was_written(db):
     row = db.exec(
         select(EntityNode).where(EntityNode.node_id == item_node_id("repo_1", "PullRequest", 41))
     ).one()
-    assert row.properties["body"] == "body text"
-    assert row.properties["created_at"] == "2026-07-30T09:00:00+00:00"
+    assert row.entity_metadata["body"] == "body text"
+    assert row.entity_metadata["created_at"] == "2026-07-30T09:00:00+00:00"
 
 
 def test_a_fetched_datetime_is_stored_as_text(db):
@@ -614,7 +614,7 @@ def test_a_fetched_datetime_is_stored_as_text(db):
     row = db.exec(
         select(EntityNode).where(EntityNode.node_id == item_node_id("repo_1", "PullRequest", 42))
     ).one()
-    assert row.properties["created_at"] == "2026-07-30T09:00:00+00:00"
+    assert row.entity_metadata["created_at"] == "2026-07-30T09:00:00+00:00"
 
 
 def test_a_pull_request_is_labelled_for_its_half_life_and_keeps_its_id(db):

@@ -145,7 +145,7 @@ def seed(
         db.commit()
 
         if intended:
-            db.get(Organization, org_id).desired_artifact_id = artifact_id
+            db.get(Organization, org_id).serving_snapshot_id = artifact_id
 
         assignment = db.get(PodAssignment, (pod_id, org_id))
         if assignment is None:
@@ -323,9 +323,9 @@ def test_an_artifact_the_control_plane_does_not_have_is_skipped(
         # exists and then be pointed elsewhere — which the database refuses,
         # exactly as it should. So the artifact is deleted instead.
         artifact = db.get(GraphArtifact, "art_org_1_1")
-        db.get(Organization, "org_1").desired_artifact_id = artifact.artifact_id
+        db.get(Organization, "org_1").serving_snapshot_id = artifact.artifact_id
         db.commit()
-        db.get(Organization, "org_1").desired_artifact_id = None
+        db.get(Organization, "org_1").serving_snapshot_id = None
         db.delete(artifact)
         db.commit()
 
@@ -500,7 +500,7 @@ def _job_for(sessions, org_id, artifact_id, *, job_id="job_1", status=None):
         )
         db.commit()
         artifact = db.get(GraphArtifact, artifact_id)
-        artifact.built_by_job_id = job_id
+        artifact.originating_build_id = job_id
         db.commit()
     return job_id
 

@@ -137,11 +137,11 @@ def run_phases(
             org_id=org_id,
             repo_id=repository.repo_id,
             repo_name=repository.name,
-            cursor=repository.last_synced_cursor,
+            cursor=repository.sync_checkpoint,
             db=store_db if store_db is not None else db,
             token=repository.get_github_token(),
         )
-        if result.cursor is not None and result.cursor != repository.last_synced_cursor:
+        if result.cursor is not None and result.cursor != repository.sync_checkpoint:
             cursors[repository.repo_id] = result.cursor
         items += result.items
 
@@ -196,14 +196,14 @@ def run_phases(
         size_bytes=size,
         entity_count=built.entities,
         status=ARTIFACT_READY,
-        built_by_job_id=job_id,
+        originating_build_id=job_id,
         created_at=moment,
     )
     db.add(artifact)
     db.flush()
 
     organization = db.get(Organization, org_id)
-    previous_id = organization.desired_artifact_id if organization else None
+    previous_id = organization.serving_snapshot_id if organization else None
     if previous_id is not None:
         previous = db.get(GraphArtifact, previous_id)
         # Only what is still in service. Something already superseded or
@@ -213,19 +213,18 @@ def run_phases(
             previous.status = ARTIFACT_SUPERSEDED
 
     if organization is not None:
-        organization.desired_artifact_id = artifact.artifact_id
+        organization.serving_snapshot_id = artifact.artifact_id
         organization.updated_at = moment
 
     job = db.get(IngestJob, job_id)
     if job is not None:
         job.status = JOB_REGISTERED
-        job.produced_artifact_id = artifact.artifact_id
-        job.cursor_to = max(cursors.values()) if cursors else None
+        job.completed_checkpoint = max(cursors.values()) if cursors else None
 
     for repository in repositories:
         moved = cursors.get(repository.repo_id)
         if moved is not None:
-            repository.last_synced_cursor = moved
+            repository.sync_checkpoint = moved
             repository.last_synced_at = moment
 
     # Everything above, or nothing. A partial publish is either an artifact
