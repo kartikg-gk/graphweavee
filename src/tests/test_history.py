@@ -190,7 +190,9 @@ def test_an_identifier_with_no_address_gets_a_placeholder(engine):
 
 
 def test_the_tables_take_their_default_names():
-    assert [table.name for table in HISTORY_TABLES] == ["user", "chatsession", "tracelog"]
+    assert [table.name for table in HISTORY_TABLES] == [
+        "user", "chatsession", "tracelog", "openrouterconnection", "openrouterauthorization",
+    ]
 
 
 def test_a_new_session_is_a_new_chat():

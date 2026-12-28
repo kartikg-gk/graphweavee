@@ -84,6 +84,7 @@ interface StudioContextValue {
   citationFocus: CitationFocusRequest | null;
   theme: "dark" | "light";
   runQuery: (query: string) => Promise<void>;
+  openDemo: (run: DemoRun) => Promise<void>;
   focusCitation: (nodeId: string) => void;
   changeGraph: (id: string) => Promise<void>;
   newChat: () => void;
@@ -243,7 +244,7 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
     });
   }, []);
 
-  const runQuery = useCallback(async (rawQuery: string) => {
+  const runQuery = useCallback(async (rawQuery: string, recordedRun?: DemoRun) => {
     const query = rawQuery.trim();
     if (!query || retrievingRef.current || graphSwitchingRef.current) return;
     const epoch = bumpEpoch();
@@ -255,9 +256,9 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
     setCitationFocus(null);
     rememberRecent(query);
 
-    if (demoMode) {
+    if (demoMode || recordedRun) {
       // Signed out: a recorded run opens; anything else asks for an account.
-      const demo = demoRuns.find((run) => run.query === query);
+      const demo = recordedRun ?? demoRuns.find((run) => run.query === query);
       try {
         if (!demo) {
           const message = "Sign in to ask your own questions. Until then, try one of the demo runs.";
@@ -330,7 +331,12 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
             if (current()) {
               console.error("[graphweave] Answer stream failed", error);
               setAnswer(null);
-              toast.error("Answer generation stopped before completion.");
+              const message = error instanceof Error ? error.message : "Answer generation stopped before completion.";
+              if (error instanceof ApiError && error.status === 428) {
+                toast.error(message, { action: { label: "Settings", onClick: () => navigate("/settings") } });
+              } else {
+                toast.error(message);
+              }
             }
             return "";
           })
@@ -568,7 +574,8 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
     graphs, activeGraphId, graphsLoading, graphError, graphSwitching,
     identity, historyEnabled, demoMode, sessions, sessionsLoading, sessionsError,
     activeSessionId, activeTraces, tracesLoading, tracesError, citationFocus, theme,
-    runQuery, focusCitation, changeGraph, newChat, loadSessionsNow, selectSession,
+    runQuery, openDemo: (run) => runQuery(run.query, run),
+    focusCitation, changeGraph, newChat, loadSessionsNow, selectSession,
     selectTrace, refreshActiveTraces, toggleTheme: () => setTheme((current) => current === "dark" ? "light" : "dark"),
     apiBase: API_BASE,
   }), [

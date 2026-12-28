@@ -9,18 +9,18 @@ const source = fs.readFileSync(new URL('../src/lib/api.ts', import.meta.url), 'u
 const js = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022}}).outputText;
 const api = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'));
 const response = (events) => new Response(events.map(e => JSON.stringify(e) + '\n').join(''));
-test('complete streams cache by actual context; partial streams are never cached', async () => {
+test('every stream reaches the server and incomplete streams are rejected', async () => {
   let calls = 0;
   globalThis.fetch = async () => { calls++; return response([{type:'token',text:'saved'}, {type:'done'}]); };
   assert.equal(await api.streamAnswer('q', 'abc', () => {}), 'saved');
   assert.equal(await api.streamAnswer('q', 'abc', () => {}), 'saved');
-  assert.equal(calls, 1);
-  await api.streamAnswer('q', 'xyz', () => {});
   assert.equal(calls, 2);
+  await api.streamAnswer('q', 'xyz', () => {});
+  assert.equal(calls, 3);
   globalThis.fetch = async () => { calls++; return response([{type:'token',text:'partial'}]); };
   await assert.rejects(api.streamAnswer('broken', 'ctx', () => {}), /before completion/);
   await assert.rejects(api.streamAnswer('broken', 'ctx', () => {}), /before completion/);
-  assert.equal(calls, 4);
+  assert.equal(calls, 5);
   globalThis.fetch = async () => response([{type:'token',text:'partial'}, {type:'error',text:'failed'}]);
   await assert.rejects(api.streamAnswer('error', 'ctx', () => {}), /failed/);
 });

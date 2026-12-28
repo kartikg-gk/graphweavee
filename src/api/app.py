@@ -87,6 +87,7 @@ from ..graphs import graph_label, graph_paths
 from ..registry import REGISTRY
 from ..retrieval.response import format_page_content
 from . import auth as auth_module
+from . import openrouter
 from .auth import get_current_tenant_org, get_current_user
 from .history_routes import router as history_router
 from .github_oauth import router as github_oauth_router
@@ -230,7 +231,7 @@ def default_engine_factory():
     embedder = Similarity()
     extractor = Extractor()
     judge = None
-    if INTENT_JUDGE_ENABLED:
+    if INTENT_JUDGE_ENABLED and not openrouter.enabled():
         try:
             judge = IntentJudge()
         except Exception:
@@ -388,34 +389,46 @@ def suggestions_from(hubs, limit: int) -> list[dict]:
     return picked
 
 
-def _ask(prompt: str, max_tokens: int, **options):
+def _ask(prompt: str, max_tokens: int, *, backend=None, **options):
     """Put one prompt to the general model, with sampling off."""
-    client, model = general_client()
+    client, model = backend or general_client()
     messages = [dict(role="user", content=prompt)]
     return client.chat.completions.create(
         model=model, max_tokens=max_tokens, temperature=0, messages=messages, **options
     )
 
 
-def _complete(prompt: str, max_tokens: int) -> str:
+def _complete(prompt: str, max_tokens: int, *, backend=None) -> str:
     """The model's whole reply, trimmed."""
-    return (_ask(prompt, max_tokens).choices[0].message.content or "").strip()
+    try:
+        reply = _ask(prompt, max_tokens, backend=backend) if backend else _ask(prompt, max_tokens)
+        return (reply.choices[0].message.content or "").strip()
+    finally:
+        if backend:
+            backend[0].close()
 
 
-def _stream_completion(prompt: str, max_tokens: int):
+def _stream_completion(prompt: str, max_tokens: int, *, backend=None):
     """The model's reply, yielded in the pieces it arrives in."""
-    chunks = _ask(prompt, max_tokens, stream=True)
-    for chunk in chunks:
-        try:
-            piece = chunk.choices[0].delta.content or ""
-        except (AttributeError, IndexError):
-            piece = ""
-        if piece:
-            yield piece
+    options = {"stream": True}
+    if backend:
+        options["backend"] = backend
+    try:
+        for chunk in _ask(prompt, max_tokens, **options):
+            try:
+                piece = chunk.choices[0].delta.content or ""
+            except (AttributeError, IndexError):
+                piece = ""
+            if piece:
+                yield piece
+    finally:
+        if backend:
+            backend[0].close()
 
 
 def _cached_completion(
-    cache, key: str, prompt: str | None, field: str, *, max_tokens: int, without_prompt: str = ""
+    cache, key: str, prompt: str | None, field: str, *, max_tokens: int,
+    without_prompt: str = "", user: str | None = None,
 ) -> dict:
     """``{field: text, "cached": ...}`` from ``cache`` or, failing that, the model.
 
@@ -423,28 +436,32 @@ def _cached_completion(
     ``without_prompt``. A failed call is reported in the body under ``error``
     rather than raised, and nothing is remembered for it.
     """
-    remembered = cache.get(key)
+    remembered = cache.get(key) if user is None else None
     if remembered is not None:
         return {field: remembered, "cached": True}
     if prompt is None:
         return {field: without_prompt, "cached": False}
+    backend = _user_backend(user) if user is not None else None
     try:
-        text = _complete(prompt, max_tokens)
+        text = _complete(prompt, max_tokens, backend=backend) if backend else _complete(prompt, max_tokens)
     except Exception as exc:  # noqa: BLE001 - the caller reads the error field
+        if backend:
+            return {field: "", "cached": False, "error": openrouter.safe_model_error(exc)}
         logger.warning("the model gave no %s: %s", field, exc)
         return {field: "", "cached": False, "error": str(exc)}
-    cache.set(key, text)
+    if user is None:
+        cache.set(key, text)
     return {field: text, "cached": False}
 
 
-def _prepared_answer(req) -> tuple[str, str | None, str | None]:
+def _prepared_answer(req, *, shared_cache: bool = True) -> tuple[str, str | None, str | None]:
     """Where an answer to ``req`` will come from.
 
     ``(cache key, remembered answer or None, prompt or None)``; the prompt is
     None when there is no context to ground an answer in.
     """
     key = _answer_key(req.query, req.context)
-    remembered = ANSWER_CACHE.get(key)
+    remembered = ANSWER_CACHE.get(key) if shared_cache else None
     context = (req.context or "").strip()[:ANSWER_CONTEXT_MAX_CHARS]
     return key, remembered, (_answer_prompt(req.query, context) if context else None)
 
@@ -458,6 +475,12 @@ def _prepared_answer(req) -> tuple[str, str | None, str | None]:
 model_router = APIRouter(prefix="/api")
 
 
+def _user_backend(user: str):
+    from ..common.config import ANSWER_TIMEOUT_SECONDS
+
+    return openrouter.client_for(user, ANSWER_TIMEOUT_SECONDS)
+
+
 @model_router.post(
     "/summarize",
     response_model=SummaryRead,
@@ -467,7 +490,7 @@ model_router = APIRouter(prefix="/api")
 def summarize(
     request: Request,
     req: SummarizeRequest,
-    _user: str = Depends(get_current_user),
+    user: str | None = Depends(openrouter.billing_user),
 ) -> dict:
     """A one-sentence summary of a note, remembered per key and text."""
     text = (req.text or "").strip()[:SUMMARY_TEXT_MAX_CHARS]
@@ -475,7 +498,7 @@ def summarize(
         return {"summary": "", "cached": False}
     return _cached_completion(
         SUMMARY_CACHE, _summary_key(req.key, text), SUMMARY_PROMPT + text, "summary",
-        max_tokens=SUMMARY_MAX_TOKENS,
+        max_tokens=SUMMARY_MAX_TOKENS, user=user,
     )
 
 
@@ -488,7 +511,7 @@ def summarize(
 def answer(
     request: Request,
     req: AnswerRequest,
-    _user: str = Depends(get_current_user),
+    user: str | None = Depends(openrouter.billing_user),
 ) -> dict:
     """A short plain-language answer drawn only from the supplied context."""
     context = (req.context or "").strip()[:ANSWER_CONTEXT_MAX_CHARS]
@@ -498,7 +521,7 @@ def answer(
         _answer_prompt(req.query, context) if context else None,
         "answer",
         max_tokens=ANSWER_MAX_TOKENS,
-        without_prompt=NO_CONTEXT_ANSWER,
+        without_prompt=NO_CONTEXT_ANSWER, user=user,
     )
 
 
@@ -507,9 +530,12 @@ def answer(
 def answer_stream(
     request: Request,
     req: AnswerRequest,
-    _user: str = Depends(get_current_user),
+    user: str | None = Depends(openrouter.billing_user),
 ) -> StreamingResponse:
     """The answer as plain text, sent piece by piece while the model writes it."""
+
+    key, remembered, prompt = _prepared_answer(req, shared_cache=user is None)
+    backend = _user_backend(user) if user is not None and prompt else None
 
     def pieces():
         def emit(kind: str, value: str = "") -> str:
@@ -519,8 +545,6 @@ def answer_stream(
                 return json.dumps({"type": kind, "text": value}) + "\n"
             return value
 
-        # Looked up when the stream starts, not when the route returns.
-        key, remembered, prompt = _prepared_answer(req)
         if remembered is not None or prompt is None:
             yield emit("token", NO_CONTEXT_ANSWER if remembered is None else remembered)
             if req.stream_events:
@@ -528,19 +552,24 @@ def answer_stream(
             return
         sent: list[str] = []
         try:
-            for piece in _stream_completion(prompt, ANSWER_MAX_TOKENS):
+            stream = (_stream_completion(prompt, ANSWER_MAX_TOKENS, backend=backend)
+                      if backend else _stream_completion(prompt, ANSWER_MAX_TOKENS))
+            for piece in stream:
                 sent.append(piece)
                 yield emit("token", piece)
         except Exception as exc:  # noqa: BLE001 - the response has already begun
-            logger.warning("the answer stream broke off: %s", exc)
+            message = openrouter.safe_model_error(exc) if backend else STREAM_FAILED_ANSWER
+            if not backend:
+                logger.warning("the answer stream broke off: %s", exc)
             if req.stream_events:
-                yield emit("error", STREAM_FAILED_ANSWER)
+                yield emit("error", message)
             elif not sent:
-                yield STREAM_FAILED_ANSWER
+                yield message
             return
         whole = "".join(sent).strip()
         if whole:
-            ANSWER_CACHE.set(key, whole)
+            if user is None:
+                ANSWER_CACHE.set(key, whole)
             if req.stream_events:
                 yield emit("done")
         elif req.stream_events:
@@ -826,6 +855,7 @@ def create_app(*, engine_factory=None) -> FastAPI:
         return {"status": "ok", "nodes": engine.store.count_nodes()}
 
     app.include_router(model_router)
+    app.include_router(openrouter.router)
     app.include_router(history_router)
     app.include_router(github_oauth_router)
     app.include_router(onboarding_router)

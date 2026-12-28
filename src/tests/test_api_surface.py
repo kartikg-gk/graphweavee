@@ -207,7 +207,12 @@ def _served(app) -> set[tuple[str, str]]:
 def test_every_route_is_the_pinned_set_under_api():
     app = create_app(engine_factory=lambda: FakeEngine())
 
-    assert _served(app) - GITHUB_CONNECT_ROUTES == PINNED_ROUTES
+    assert _served(app) - GITHUB_CONNECT_ROUTES == PINNED_ROUTES | {
+        ("GET", "/api/openrouter"),
+        ("POST", "/api/openrouter/connect"),
+        ("POST", "/api/openrouter/complete"),
+        ("DELETE", "/api/openrouter"),
+    }
 
 
 def test_no_route_is_served_outside_api():
