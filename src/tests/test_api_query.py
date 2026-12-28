@@ -18,7 +18,7 @@ from src.api import auth as auth_module
 from src.api.app import create_app
 from src.registry import REGISTRY
 from src.results import chunk_table, format_run
-from src.retrieval.response import RouterResponse, RoutedNode, build_context
+from src.retrieval.response import RetrievalResult, RankedEntity, build_context
 from src.tests.contract_fixtures import trace_log
 
 
@@ -144,9 +144,9 @@ class FakeEngine:
                 {"doc_id": item.get("id"), "path": item.get("path"), "content": item.get("content")}
                 for item in self.store.documents_for_entities([hit.id]).get(hit.id, [])
             ]
-            results.append(RoutedNode(hit.id, hit.id, hit.node_type, hit.score,
-                                      hit.vector_score, hit.graph_score, hit.decay, hit.age_days, docs))
-        return RouterResponse(query, results, trace_log())
+            results.append(RankedEntity(id=hit.id, label=hit.id, type=hit.node_type, score_total=hit.score,
+                                      score_vector=hit.vector_score, score_graph=hit.graph_score, recency=hit.decay, age_days=hit.age_days, documents=docs))
+        return RetrievalResult(query, results, trace_log())
 
     async def retrieve_async(self, query, k=None, **kwargs):
         """Mirrors the facade: the count is positional and may be unset."""

@@ -41,7 +41,7 @@ from .intent import classify
 from .lexical import LexicalCache
 from .recency import age_and_decay
 from .seeds import numbered_nodes
-from .response import RouterResponse, RoutedNode, build_context, display_name, documents_payload, relation_lines
+from .response import RetrievalResult, RankedEntity, build_context, display_name, documents_payload, relation_lines
 
 logger = logging.getLogger(__name__)
 
@@ -201,12 +201,12 @@ class _Known:
     def kind(self, node_id: str) -> str | None:
         return self._row(node_id).get("type")
 
-    def scored(self, node_id: str, vector: float, graph: float, weights: tuple[float, float], now) -> RoutedNode:
+    def scored(self, node_id: str, vector: float, graph: float, weights: tuple[float, float], now) -> RankedEntity:
         """The node with its two scores fused, then faded by its age."""
         row = self._row(node_id)
         age, fade = age_and_decay(row.get("timestamp", row.get("ts")), row.get("type"), now)
-        return RoutedNode(
-            node_id, row.get("label"), row.get("type"),
+        return RankedEntity(
+            id=node_id, label=row.get("label"), type=row.get("type"),
             score_total=(weights[0] * vector + weights[1] * graph) * fade,
             score_vector=vector, score_graph=graph,
             recency=round(fade, 4), age_days=None if age is None else round(age, 1),
@@ -300,7 +300,7 @@ class RetrievalRouter:
             )
         return rows
 
-    def route(self, query: str, top_k: int | None = None) -> RouterResponse:
+    def route(self, query: str, top_k: int | None = None) -> RetrievalResult:
         query = (query or "")[:MAX_QUERY_CHARS]
         named = self._named_nodes(query)
         decision = classify(query, self.judge, named=bool(named))
@@ -373,7 +373,7 @@ class RetrievalRouter:
             row.documents = documents_payload(documents.get(row.id, []))
 
         aged = [row for row in results if row.age_days is not None]
-        return RouterResponse(query, results, {
+        return RetrievalResult(query, results, {
             "intent": dict(alpha=alpha, beta=beta, type=intent_type),
             "execution_path": dict(
                 linked_seeds=linked_seeds,
@@ -393,12 +393,12 @@ class RetrievalRouter:
             ),
         })
 
-    async def aroute(self, query: str, top_k: int | None = None) -> RouterResponse:
+    async def aroute(self, query: str, top_k: int | None = None) -> RetrievalResult:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, partial(self.route, query, top_k))
 
     def build_context(
-        self, results: list[RoutedNode], hops: list[dict] | None = None, question: str | None = None,
+        self, results: list[RankedEntity], hops: list[dict] | None = None, question: str | None = None,
     ) -> str:
         """The answer context, with the relations that connect the ranked entities.
 

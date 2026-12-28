@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from src.api import auth as auth_module
 from src.api.app import create_app
-from src.retrieval.response import RouterResponse, RoutedNode, build_context
+from src.retrieval.response import RetrievalResult, RankedEntity, build_context
 from src.tests.contract_fixtures import trace_log
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -155,9 +155,9 @@ class FakeEngine:
                 for item in self.store.documents_for_entities([hit.id]).get(hit.id, [])
             ]
             age = round(hit.age_days, 1) if hit.age_days is not None else None
-            results.append(RoutedNode(hit.id, entity.get("label"), entity.get("type"), hit.score,
-                                      hit.vector_score, hit.graph_score, round(hit.decay, 4), age, documents))
-        return RouterResponse(query, results, trace_log())
+            results.append(RankedEntity(id=hit.id, label=entity.get("label"), type=entity.get("type"), score_total=hit.score,
+                                      score_vector=hit.vector_score, score_graph=hit.graph_score, recency=round(hit.decay, 4), age_days=age, documents=documents))
+        return RetrievalResult(query, results, trace_log())
 
     async def retrieve_async(self, query, k=None, **kwargs):
         self.queries.append((query, k))
@@ -329,11 +329,11 @@ def test_a_tenant_this_pod_does_not_hold_is_unavailable(monkeypatch, engine):
 
 
 def test_the_context_and_page_content_texts_are_exact():
-    from src.retrieval.response import RoutedNode, build_context, format_page_content
+    from src.retrieval.response import RankedEntity, build_context, format_page_content
 
     doc = {"doc_id": "d1", "content": "  shared text  ", "path": "p"}
-    first = RoutedNode("a", "Alpha", "PR", 1.0, 1.0, 1.0, documents=[doc, {"doc_id": "d2", "content": " ", "path": "p"}])
-    second = RoutedNode("b", None, None, 0.5, 0.5, 0.5, documents=[doc])
+    first = RankedEntity(id="a", label="Alpha", type="PR", score_total=1.0, score_vector=1.0, score_graph=1.0, documents=[doc, {"doc_id": "d2", "content": " ", "path": "p"}])
+    second = RankedEntity(id="b", label=None, type=None, score_total=0.5, score_vector=0.5, score_graph=0.5, documents=[doc])
 
     assert build_context([first, second]) == (
         "GRAPH FACTS:\n- Alpha (PR)\n- b (Unknown)\n  (its source text is listed below as [Alpha])"
@@ -342,7 +342,7 @@ def test_the_context_and_page_content_texts_are_exact():
     assert format_page_content(first) == "Alpha (PR)\n\nshared text"
     seen = {"d1"}
     assert format_page_content(second, seen) == "b (Unknown)\n\n(source d1, shown above)"
-    assert format_page_content(RoutedNode("c", "C", "PR", 0, 0, 0)) == "C (PR)"
+    assert format_page_content(RankedEntity(id="c", label="C", type="PR", score_total=0, score_vector=0, score_graph=0)) == "C (PR)"
 
 
 # ==========================================================================

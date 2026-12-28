@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from src.retrieval.response import MAX_RELATIONS, RoutedNode, build_context, relation_lines
+from src.retrieval.response import MAX_RELATIONS, RankedEntity, build_context, relation_lines
 from src.retrieval.router import RetrievalRouter, _fact_order, _paths_to
 from src.tests.test_router_24 import Embedder, Extractor, Store
 
 
 def _node(node_id, label, kind):
-    return RoutedNode(id=node_id, label=label, type=kind, score_total=1.0, score_vector=0.0, score_graph=1.0)
+    return RankedEntity(id=node_id, label=label, type=kind, score_total=1.0, score_vector=0.0, score_graph=1.0)
 
 
 ALICE = _node("person:alice", "alice", "Person")
@@ -161,7 +161,7 @@ class LinkStore:
 def test_the_links_a_question_asks_for_are_added_for_the_top_results():
     router = RetrievalRouter.__new__(RetrievalRouter)
     router.store = LinkStore()
-    ranked = [RoutedNode(id="pr:7", label="Fix the pager", type="PR",
+    ranked = [RankedEntity(id="pr:7", label="Fix the pager", type="PR",
                          score_total=0.9, score_vector=0.9, score_graph=0.0)]
 
     with_question = router.build_context(ranked, [], "Who reviewed the pager fix?")

@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from src.api import auth as auth_module
 from src.api.app import create_app, model_router
 from src.api.models import FRONTEND_RESPONSE_MODELS, SessionRead, TraceRead
-from src.retrieval.response import RoutedNode
+from src.retrieval.response import RankedEntity
 from src.tests.test_api_surface import FakeEngine
 
 
@@ -101,7 +101,7 @@ TRACE_LOG = {
 @dataclass
 class _TracePayload:
     query: str
-    results: list[RoutedNode]
+    results: list[RankedEntity]
     trace_log: dict
 
 
@@ -121,8 +121,8 @@ class _ContractEngine(FakeEngine):
         document = {"doc_id": "doc:1", "content": "context", "path": None}
         if self.document_extra:
             document["unexpected"] = "must be rejected"
-        result = RoutedNode(
-            "pr:1", "Fix login", "PR", 0.9, 0.8, 0.7, 1.0, None, [document]
+        result = RankedEntity(
+            id="pr:1", label="Fix login", type="PR", score_total=0.9, score_vector=0.8, score_graph=0.7, recency=1.0, age_days=None, documents=[document]
         )
         trace_log = json.loads(json.dumps(TRACE_LOG))
         if self.trace_extra:
