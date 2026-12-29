@@ -312,15 +312,20 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
         setAnswerStreaming(true);
         answering = streamAnswer(query, context, (text) => {
           if (current()) setAnswer(text);
-        })
-          .then(async (completedAnswer) => {
+        }, traceId)
+          .then(async ({ text: completedAnswer, saved }) => {
             if (sessionId && traceId) {
               try {
-                const saved = await saveTraceAnswer(traceId, completedAnswer);
-                if (current()) setActiveTraces((rows) => [saved, ...rows.filter((row) => row.id !== saved.id)]);
+                if (saved) {
+                  const traces = await fetchSessionTraces(sessionId);
+                  if (current()) setActiveTraces(traces);
+                } else {
+                  const record = await saveTraceAnswer(traceId, completedAnswer);
+                  if (current()) setActiveTraces((rows) => [record, ...rows.filter((row) => row.id !== record.id)]);
+                }
               } catch (error) {
-                console.error("[graphweave] Answer save failed", error);
-                toast.error("Answer shown, but it could not be saved to history.");
+                console.error("[graphweave] History update failed", error);
+                toast.error(saved ? "Answer saved. History could not be refreshed." : "Answer shown, but it could not be saved to history.");
               }
             } else if (sessionId) {
               toast.error("Answer shown, but this trace could not be saved to history.");

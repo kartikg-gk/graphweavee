@@ -251,10 +251,11 @@ export async function streamAnswer(
   query: string,
   context: string,
   onToken: (text: string) => void,
-): Promise<string> {
+  traceId?: string | null,
+): Promise<{ text: string; saved: boolean }> {
   const response = await rawRequest("/api/answer/stream", {
     method: "POST",
-    body: JSON.stringify({ query, context, stream_events: true }),
+    body: JSON.stringify({ query, context, stream_events: true, ...(traceId ? { trace_id: traceId } : {}) }),
   });
   if (!response.body) throw new Error("Answer stream is unavailable.");
   const reader = response.body.getReader();
@@ -262,14 +263,17 @@ export async function streamAnswer(
   let cumulative = "";
   let pending = "";
   let completed = false;
+  let saved = false;
   const consume = (line: string) => {
     if (!line) return;
-    const event = JSON.parse(line) as { type: string; text?: string };
+    const event = JSON.parse(line) as { type: string; text?: string; saved?: boolean };
     if (event.type === "token") {
       cumulative += event.text ?? "";
       onToken(cumulative);
-    } else if (event.type === "done") completed = true;
-    else if (event.type === "error") throw new Error(event.text || "Answer generation failed.");
+    } else if (event.type === "done") {
+      completed = true;
+      saved = event.saved === true;
+    } else if (event.type === "error") throw new Error(event.text || "Answer generation failed.");
   };
   try {
     while (true) {
@@ -286,7 +290,7 @@ export async function streamAnswer(
     reader.releaseLock();
   }
   if (!completed || !cumulative.trim()) throw new Error("Answer stream ended before completion.");
-  return cumulative;
+  return { text: cumulative, saved };
 }
 
 export function saveTraceAnswer(traceId: string, answerText: string): Promise<TraceRecord> {

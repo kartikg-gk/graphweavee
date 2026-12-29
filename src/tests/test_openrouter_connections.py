@@ -101,25 +101,36 @@ def test_two_connected_accounts_stream_and_keep_separate_history(tmp_path, monke
             trace = api.post("/api/trace", json={"query": "What changed?", "session_id": session}, headers=headers)
             assert trace.status_code == 200, trace.text
             trace_id = trace.json()["trace_id"]
-            response = api.post("/api/answer/stream", json=payload, headers=headers)
+            stream_payload = {**payload, "trace_id": trace_id}
+            assert api.post("/api/answer/stream", json=stream_payload, headers=other).status_code == 404
+            assert api.post("/api/answer/stream", json={**stream_payload, "query": "Another question"}, headers=headers).status_code == 404
+            response = api.post("/api/answer/stream", json=stream_payload, headers=headers)
             assert response.status_code == 200, response.text
             events = [json.loads(line) for line in response.text.splitlines()]
             assert events == [
-                {"type": "token", "text": f"Answer billed to {user}."}, {"type": "done", "text": ""},
+                {"type": "token", "text": f"Answer billed to {user}."}, {"type": "done", "text": "", "saved": True},
             ], model_errors
             save_url = f"/api/traces/{trace_id}/answer"
             assert api.put(save_url, json={"answer": events[0]["text"]}, headers=other).status_code == 404
-            assert api.put(save_url, json={"answer": events[0]["text"]}, headers=headers).status_code == 200
             history_url = f"/api/sessions/{session}/traces"
             assert api.get(history_url, headers=other).status_code == 404
-            assert api.get(history_url, headers=headers).json()[0]["answer"] == events[0]["text"]
+            stored_trace = api.get(history_url, headers=headers).json()[0]
+            assert stored_trace["answer"] == events[0]["text"]
+            assert stored_trace["answer_status"] == "complete"
 
         assert routed == ["alice", "bob"]
         exhausted.add("bob")
-        rejected = api.post("/api/answer/stream", json=payload, headers=bob)
+        pending = api.post("/api/trace", json={"query": "What changed?", "session_id": session}, headers=bob)
+        assert pending.status_code == 200
+        pending_id = pending.json()["trace_id"]
+        rejected = api.post("/api/answer/stream", json={**payload, "trace_id": pending_id}, headers=bob)
         assert json.loads(rejected.text) == {
             "type": "error", "text": "Add credits to your OpenRouter account, then try again.",
         }
+        records = api.get(f"/api/sessions/{session}/traces", headers=bob).json()
+        pending_trace = next(trace for trace in records if trace["id"] == pending_id)
+        assert pending_trace["answer_status"] == "pending"
+        assert pending_trace["answer"] is None
         assert api.delete("/api/openrouter", headers=alice).status_code == 204
         assert api.post("/api/answer/stream", json=payload, headers=alice).status_code == 428
         assert api.post("/api/openrouter/complete", json={"code": "alice", "state": alice_state}, headers=alice).status_code == 400

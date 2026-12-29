@@ -273,16 +273,26 @@ def persist_trace(
     return _leniently(write, engine, f"record a trace for {session_id}")
 
 
+def _trace_for_answer(db: Session, user_id: str, trace_id: str, *, query: str | None = None) -> TraceLog:
+    row = db.get(TraceLog, trace_id)
+    if row is None or (query is not None and row.query != query):
+        raise SessionNotAvailable(trace_id)
+    _owned(db, row.session_id, user_id)
+    return row
+
+
+def check_trace_for_answer(user_id: str, trace_id: str, query: str) -> None:
+    with history_sessions(create_history_engine())() as db:
+        _trace_for_answer(db, user_id, trace_id, query=query)
+
+
 def save_trace_answer(
-    user_id: str, trace_id: str, answer: str, *, engine: Engine | None = None
+    user_id: str, trace_id: str, answer: str, *, query: str | None = None, engine: Engine | None = None
 ) -> TraceRecord:
     """Save a completed answer on a trace owned by the caller."""
     made = engine if engine is not None else create_history_engine()
     with history_sessions(made)() as db:
-        row = db.get(TraceLog, trace_id)
-        if row is None:
-            raise SessionNotAvailable(trace_id)
-        _owned(db, row.session_id, user_id)
+        row = _trace_for_answer(db, user_id, trace_id, query=query)
         payload = row.evidence
         if isinstance(payload, dict) and "results" in payload and (
             "graph_id" in payload or "answer_status" in payload

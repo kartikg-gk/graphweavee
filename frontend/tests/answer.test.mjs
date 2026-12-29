@@ -12,8 +12,8 @@ const response = (events) => new Response(events.map(e => JSON.stringify(e) + '\
 test('every stream reaches the server and incomplete streams are rejected', async () => {
   let calls = 0;
   globalThis.fetch = async () => { calls++; return response([{type:'token',text:'saved'}, {type:'done'}]); };
-  assert.equal(await api.streamAnswer('q', 'abc', () => {}), 'saved');
-  assert.equal(await api.streamAnswer('q', 'abc', () => {}), 'saved');
+  assert.deepEqual(await api.streamAnswer('q', 'abc', () => {}), { text: 'saved', saved: false });
+  assert.deepEqual(await api.streamAnswer('q', 'abc', () => {}), { text: 'saved', saved: false });
   assert.equal(calls, 2);
   await api.streamAnswer('q', 'xyz', () => {});
   assert.equal(calls, 3);
@@ -32,4 +32,12 @@ test('answer save targets the existing trace and surfaces storage failure', asyn
     return new Response('{}', {status:500});
   };
   await assert.rejects(api.saveTraceAnswer('id/one','final'));
+});
+test('a streamed answer can report that its trace is already saved', async () => {
+  globalThis.fetch = async (url, init) => {
+    assert.ok(url.endsWith('/api/answer/stream'));
+    assert.equal(JSON.parse(init.body).trace_id, 'existing-trace');
+    return response([{type:'token',text:'final'}, {type:'done',saved:true}]);
+  };
+  assert.deepEqual(await api.streamAnswer('q', 'ctx', () => {}, 'existing-trace'), { text: 'final', saved: true });
 });

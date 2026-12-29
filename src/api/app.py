@@ -66,6 +66,7 @@ from fastapi.responses import StreamingResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
+from .. import history as history_module
 from ..cache import LRUCache
 from ..common.config import (
     ANSWER_CONTEXT_MAX_CHARS,
@@ -97,6 +98,7 @@ from .models import (
     GraphSwitchRead,
     GraphsRead,
     HealthRead,
+    StreamAnswerRequest,
     SubgraphRead,
     SubgraphRequest,
     SuggestionsRead,
@@ -529,26 +531,43 @@ def answer(
 @limiter.limit(LLM_RATE_LIMIT)
 def answer_stream(
     request: Request,
-    req: AnswerRequest,
+    req: StreamAnswerRequest,
     user: str | None = Depends(openrouter.billing_user),
+    owner: str = Depends(get_current_user),
 ) -> StreamingResponse:
     """The answer as plain text, sent piece by piece while the model writes it."""
 
+    if req.trace_id is not None:
+        try:
+            history_module.check_trace_for_answer(owner, req.trace_id, req.query)
+        except history_module.SessionNotAvailable:
+            raise HTTPException(status_code=404, detail="no such trace") from None
     key, remembered, prompt = _prepared_answer(req, shared_cache=user is None)
     backend = _user_backend(user) if user is not None and prompt else None
 
     def pieces():
-        def emit(kind: str, value: str = "") -> str:
+        def emit(kind: str, value: str = "", **fields: bool) -> str:
             if req.stream_events:
                 import json
 
-                return json.dumps({"type": kind, "text": value}) + "\n"
+                return json.dumps({"type": kind, "text": value, **fields}) + "\n"
             return value
 
+        def finish(answer_text: str) -> str:
+            if req.trace_id is None:
+                return emit("done")
+            try:
+                history_module.save_trace_answer(owner, req.trace_id, answer_text, query=req.query)
+            except Exception as exc:  # noqa: BLE001 - the response has already begun
+                logger.error("could not save the completed stream to history (%s)", type(exc).__name__)
+                return emit("error", "The answer could not be saved to history.")
+            return emit("done", saved=True)
+
         if remembered is not None or prompt is None:
-            yield emit("token", NO_CONTEXT_ANSWER if remembered is None else remembered)
-            if req.stream_events:
-                yield emit("done")
+            answer_text = NO_CONTEXT_ANSWER if remembered is None else remembered
+            yield emit("token", answer_text)
+            if req.stream_events or req.trace_id is not None:
+                yield finish(answer_text)
             return
         sent: list[str] = []
         try:
@@ -566,12 +585,12 @@ def answer_stream(
             elif not sent:
                 yield message
             return
-        whole = "".join(sent).strip()
-        if whole:
+        whole = "".join(sent)
+        if whole.strip():
             if user is None:
-                ANSWER_CACHE.set(key, whole)
-            if req.stream_events:
-                yield emit("done")
+                ANSWER_CACHE.set(key, whole.strip())
+            if req.stream_events or req.trace_id is not None:
+                yield finish(whole)
         elif req.stream_events:
             yield emit("error", STREAM_FAILED_ANSWER)
 
@@ -707,7 +726,6 @@ def create_app(*, engine_factory=None) -> FastAPI:
         session is confirmed to be theirs; one that is missing or somebody
         else's is the same single refusal.
         """
-        from .. import history as history_module
 
         engine = engine_for(request, org_id)
         top_k = min(max(req.top_k or TOP_K_VECTOR, 1), TRACE_MAX_TOP_K)

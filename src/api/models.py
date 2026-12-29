@@ -51,6 +51,10 @@ class AnswerRequest(BaseModel):
     stream_events: bool = False
 
 
+class StreamAnswerRequest(AnswerRequest):
+    trace_id: str | None = None
+
+
 class SaveTraceAnswer(BaseModel):
     answer: str
 

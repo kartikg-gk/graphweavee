@@ -130,7 +130,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
     });
   }
 
-  const title = mode === "sign-in" ? "Sign in to graphweave" : "Create your graphweave account";
+  const title = mode === "sign-in" ? "Sign in to GraphWeave" : "Create your GraphWeave account";
 
   return (
     <div className="w-full max-w-sm rounded-md border border-line bg-panel p-6 shadow-sm">
