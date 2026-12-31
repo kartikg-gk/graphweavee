@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import asdict
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from .. import history
 from .auth import get_current_user
@@ -67,10 +67,12 @@ async def list_sessions(user_id: str = Depends(get_current_user)) -> list[Sessio
 async def session_traces(
     session_id: str,
     user_id: str = Depends(get_current_user),
+    limit: int | None = Query(default=None, ge=1, le=100),
+    before: str | None = None,
 ) -> list[TraceRead]:
     """Everything recorded in one of this caller's sessions, oldest first."""
     try:
-        records = await asyncio.to_thread(history.list_traces, user_id, session_id)
+        records = await asyncio.to_thread(history.list_traces, user_id, session_id, limit=limit, before=before)
     except history.SessionNotAvailable:
         raise _not_available() from None
     return [TraceRead(**asdict(record)) for record in records]

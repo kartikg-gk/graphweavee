@@ -269,3 +269,16 @@ def test_the_history_routes_are_not_tenant_gated():
     from src.api.routing import TENANT_SCOPED_PREFIXES
 
     assert not any("/api/sessions".startswith(prefix) for prefix in TENANT_SCOPED_PREFIXES)
+
+def test_trace_pages_keep_order_and_reject_a_cursor_from_another_session(client, engine):
+    session = create_or_rename_session(ALICE, "history", engine=engine)
+    other = create_or_rename_session(ALICE, "other", engine=engine)
+    for query in ("first", "second", "third"):
+        persist_trace(session.id, query, {}, [], engine=engine)
+    foreign = persist_trace(other.id, "unrelated", {}, [], engine=engine)
+    path = f"/api/sessions/{session.id}/traces"
+    page = client.get(path, params={"limit": 2}).json()
+    assert [trace["query"] for trace in page] == ["third", "second"]
+    tail = client.get(path, params={"limit": 2, "before": page[-1]["id"]}).json()
+    assert [trace["query"] for trace in tail] == ["first"]
+    assert client.get(path, params={"limit": 2, "before": foreign}).status_code == 404

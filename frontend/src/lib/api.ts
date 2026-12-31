@@ -179,20 +179,20 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await rawRequest(path, init)).json() as Promise<T>;
 }
 
-function post<T>(path: string, body: unknown): Promise<T> {
-  return request<T>(path, { method: "POST", body: JSON.stringify(body) });
+function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  return request<T>(path, { method: "POST", body: JSON.stringify(body), signal });
 }
 
-export function fetchTrace(query: string, sessionId?: string, topK?: number): Promise<ApiTraceResponse> {
+export function fetchTrace(query: string, sessionId?: string, topK?: number, signal?: AbortSignal): Promise<ApiTraceResponse> {
   return post<ApiTraceResponse>("/api/trace", {
     query,
     ...(topK === undefined ? {} : { top_k: topK }),
     ...(sessionId === undefined ? {} : { session_id: sessionId }),
-  });
+  }, signal);
 }
 
-export function fetchSubgraph(nodeIds: string[]): Promise<ApiSubgraph> {
-  return post<ApiSubgraph>("/api/subgraph", { node_ids: nodeIds });
+export function fetchSubgraph(nodeIds: string[], signal?: AbortSignal): Promise<ApiSubgraph> {
+  return post<ApiSubgraph>("/api/subgraph", { node_ids: nodeIds }, signal);
 }
 
 export async function fetchSuggestions(limit = 5): Promise<Suggestion[]> {
@@ -252,9 +252,11 @@ export async function streamAnswer(
   context: string,
   onToken: (text: string) => void,
   traceId?: string | null,
-): Promise<{ text: string; saved: boolean }> {
+  signal?: AbortSignal,
+): Promise<{ text: string; saved: boolean; record?: TraceRecord }> {
   const response = await rawRequest("/api/answer/stream", {
     method: "POST",
+    signal,
     body: JSON.stringify({ query, context, stream_events: true, ...(traceId ? { trace_id: traceId } : {}) }),
   });
   if (!response.body) throw new Error("Answer stream is unavailable.");
@@ -264,15 +266,17 @@ export async function streamAnswer(
   let pending = "";
   let completed = false;
   let saved = false;
+  let record: TraceRecord | undefined;
   const consume = (line: string) => {
     if (!line) return;
-    const event = JSON.parse(line) as { type: string; text?: string; saved?: boolean };
+    const event = JSON.parse(line) as { type: string; text?: string; saved?: boolean; record?: TraceRecord };
     if (event.type === "token") {
       cumulative += event.text ?? "";
       onToken(cumulative);
     } else if (event.type === "done") {
       completed = true;
       saved = event.saved === true;
+      record = event.record;
     } else if (event.type === "error") throw new Error(event.text || "Answer generation failed.");
   };
   try {
@@ -290,7 +294,7 @@ export async function streamAnswer(
     reader.releaseLock();
   }
   if (!completed || !cumulative.trim()) throw new Error("Answer stream ended before completion.");
-  return { text: cumulative, saved };
+  return { text: cumulative, saved, ...(record ? { record } : {}) };
 }
 
 export function saveTraceAnswer(traceId: string, answerText: string): Promise<TraceRecord> {
@@ -311,8 +315,14 @@ export function listSessions(): Promise<SessionSummary[]> {
   return request<SessionSummary[]>("/api/sessions");
 }
 
-export function fetchSessionTraces(sessionId: string): Promise<TraceRecord[]> {
-  return request<TraceRecord[]>(`/api/sessions/${encodeURIComponent(sessionId)}/traces`);
+export const TRACE_PAGE_SIZE = 20;
+
+export async function fetchSessionTraces(sessionId: string, before?: string) {
+  const params = new URLSearchParams({ limit: String(TRACE_PAGE_SIZE + 1) });
+  if (before) params.set("before", before);
+  const rows = await request<TraceRecord[]>(`/api/sessions/${encodeURIComponent(sessionId)}/traces?${params}`);
+  const records = rows.slice(0, TRACE_PAGE_SIZE);
+  return { records, next: rows.length > TRACE_PAGE_SIZE ? records[records.length - 1]?.id ?? null : null };
 }
 
 const KNOWN_TYPES: EntityType[] = [
@@ -459,11 +469,18 @@ export async function loadDemoRuns(): Promise<DemoRun[]> {
   }));
 }
 
-/** A recorded run as a trace: the graph around its results is fetched live. */
-export async function traceFromDemoRun(run: DemoRun): Promise<TraceState> {
-  const ids = allTraceNodeIds(run.response);
-  const subgraph = ids.length === 0 ? EMPTY_SUBGRAPH : await fetchSubgraph(ids);
-  return adaptToTraceState(run.query, run.response, subgraph);
+async function enrichRecordedTrace(
+  query: string, response: ApiTraceResponse, onPreview: (trace: TraceState) => void, signal?: AbortSignal,
+): Promise<TraceState> {
+  const preview = adaptToTraceState(query, response, EMPTY_SUBGRAPH);
+  onPreview(preview);
+  const ids = allTraceNodeIds(response);
+  if (ids.length === 0) return preview;
+  return adaptToTraceState(query, response, await fetchSubgraph(ids, signal));
+}
+
+export function traceFromDemoRun(run: DemoRun, onPreview: (trace: TraceState) => void, signal?: AbortSignal): Promise<TraceState> {
+  return enrichRecordedTrace(run.query, run.response, onPreview, signal);
 }
 
 // onContext runs as soon as the trace returns, before the subgraph request, so
@@ -472,11 +489,13 @@ export async function runTraceQuery(
   query: string,
   sessionId?: string,
   onContext?: (context: string, traceId: string | null | undefined) => void,
+  signal?: AbortSignal,
 ): Promise<TraceState> {
-  const response = await fetchTrace(query, sessionId);
+  const response = await fetchTrace(query, sessionId, undefined, signal);
+  signal?.throwIfAborted();
   onContext?.(response.context, response.trace_id);
   const ids = allTraceNodeIds(response);
-  const subgraph = ids.length === 0 ? EMPTY_SUBGRAPH : await fetchSubgraph(ids);
+  const subgraph = ids.length === 0 ? EMPTY_SUBGRAPH : await fetchSubgraph(ids, signal);
   return adaptToTraceState(query, response, subgraph);
 }
 
@@ -486,7 +505,7 @@ function historyResults(payload: TraceRecord["graph_payload"]): ApiResult[] {
   return Array.isArray(results) ? (results as ApiResult[]) : [];
 }
 
-export async function hydrateTraceFromLog(record: TraceRecord): Promise<TraceState> {
+export async function hydrateTraceFromLog(record: TraceRecord, onPreview: (trace: TraceState) => void = () => {}, enrich = true): Promise<TraceState> {
   const response: ApiTraceResponse = {
     query: record.query,
     results: historyResults(record.graph_payload),
@@ -494,7 +513,10 @@ export async function hydrateTraceFromLog(record: TraceRecord): Promise<TraceSta
     context: "",
     trace_id: record.id,
   };
-  const ids = allTraceNodeIds(response);
-  const subgraph = ids.length === 0 ? EMPTY_SUBGRAPH : await fetchSubgraph(ids);
-  return adaptToTraceState(record.query, response, subgraph);
+  if (!enrich) {
+    const preview = adaptToTraceState(record.query, response, EMPTY_SUBGRAPH);
+    onPreview(preview);
+    return preview;
+  }
+  return enrichRecordedTrace(record.query, response, onPreview);
 }

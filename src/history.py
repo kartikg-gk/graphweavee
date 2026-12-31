@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Engine
+from sqlalchemy import Engine, and_, or_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
@@ -175,7 +175,8 @@ def list_sessions(user_id: str, *, engine: Engine | None = None) -> list[Session
 
 
 def list_traces(
-    user_id: str, session_id: str, *, engine: Engine | None = None
+    user_id: str, session_id: str, *, engine: Engine | None = None,
+    limit: int | None = None, before: str | None = None,
 ) -> list[TraceRecord]:
     """Everything recorded in one session, oldest first.
 
@@ -189,11 +190,20 @@ def list_traces(
     with sessions() as db:
         _owned(db, session_id, user_id)
 
-        rows = db.exec(
-            select(TraceLog)
-            .where(TraceLog.session_id == session_id)
-            .order_by(TraceLog.created_at.asc())
-        ).all()
+        statement = select(TraceLog).where(TraceLog.session_id == session_id)
+        if limit is None:
+            statement = statement.order_by(TraceLog.created_at.asc(), TraceLog.id.asc())
+        else:
+            if before is not None:
+                anchor = db.get(TraceLog, before)
+                if anchor is None or anchor.session_id != session_id:
+                    raise SessionNotAvailable(session_id)
+                statement = statement.where(or_(
+                    TraceLog.created_at < anchor.created_at,
+                    and_(TraceLog.created_at == anchor.created_at, TraceLog.id < anchor.id),
+                ))
+            statement = statement.order_by(TraceLog.created_at.desc(), TraceLog.id.desc()).limit(limit)
+        rows = db.exec(statement).all()
 
     return [
         TraceRecord(
