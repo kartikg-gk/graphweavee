@@ -1,6 +1,6 @@
 import { useClerk, useSignIn, useSignUp } from "@clerk/clerk-react";
 import { isClerkAPIResponseError } from "@clerk/clerk-react/errors";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 type Mode = "sign-in" | "sign-up";
@@ -46,6 +46,42 @@ export function AuthForm({ mode }: { mode: Mode }) {
   // What the card is waiting for: the first form, or a code sent by email.
   const [step, setStep] = useState<"start" | "code">("start");
   const [codeFor, setCodeFor] = useState<"first" | "second" | "sign-up">("first");
+  const [resendAfter, setResendAfter] = useState(0);
+  const [now, setNow] = useState(Date.now);
+  const [codeNotice, setCodeNotice] = useState("");
+  const [emailFactor, setEmailFactor] = useState<string | null>(null);
+  const remaining = Math.max(0, Math.ceil((resendAfter - now) / 1000));
+  useEffect(() => {
+    if (step !== "code" || remaining === 0) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), 1000);
+    return () => window.clearTimeout(timer);
+  }, [step, remaining, now]);
+
+  function startCooldown() {
+    const sentAt = Date.now();
+    setNow(sentAt);
+    setResendAfter(sentAt + 30_000);
+  }
+
+  function resendCode() {
+    if (busy || Date.now() < resendAfter) return;
+    void run(async () => {
+      setCodeNotice("");
+      if (codeFor === "sign-up") {
+        await signUpState.signUp!.prepareEmailAddressVerification({ strategy: "email_code" });
+      } else if (codeFor === "second") {
+        await signInState.signIn!.prepareSecondFactor({ strategy: "email_code" });
+      } else if (emailFactor) {
+        await signInState.signIn!.prepareFirstFactor({ strategy: "email_code", emailAddressId: emailFactor });
+      } else {
+        throw new Error("Start sign-in again to request an email code.");
+      }
+      setCode("");
+      startCooldown();
+      setCodeNotice("A new code was sent.");
+    });
+  }
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -87,8 +123,10 @@ export function AuthForm({ mode }: { mode: Mode }) {
     const factor = attempt.supportedFirstFactors?.find((item) => item.strategy === "email_code");
     if (!factor || !("emailAddressId" in factor)) throw new Error("Email codes are not available for this account.");
     await signIn.prepareFirstFactor({ strategy: "email_code", emailAddressId: factor.emailAddressId });
+    setEmailFactor(factor.emailAddressId);
     setCodeFor("first");
     setStep("code");
+    startCooldown();
   }
 
   function submitStart(event: FormEvent) {
@@ -102,6 +140,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
           await signInState.signIn!.prepareSecondFactor({ strategy: "email_code" });
           setCodeFor("second");
           setStep("code");
+          startCooldown();
           return;
         }
         throw new Error(`Sign-in needs a step this form doesn't support (${attempt.status}).`);
@@ -110,6 +149,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
       await signUpState.signUp!.prepareEmailAddressVerification({ strategy: "email_code" });
       setCodeFor("sign-up");
       setStep("code");
+      startCooldown();
     });
   }
 
@@ -182,7 +222,19 @@ export function AuthForm({ mode }: { mode: Mode }) {
             <input id="auth-code" className={inputClass} inputMode="numeric" autoComplete="one-time-code" required value={code} onChange={(event) => setCode(event.target.value.trim())} />
           </Field>
           <button type="submit" className="page-action w-full justify-center" disabled={busy}>{busy ? "Checking…" : "Continue"}</button>
-          <button type="button" className="text-xs text-ink-dim underline underline-offset-4" onClick={() => { setStep("start"); setCode(""); setError(null); }}>Start over</button>
+          <div className="flex flex-wrap gap-3 text-xs">
+            <button type="button" className="underline" disabled={busy || remaining > 0} onClick={resendCode}>
+              {remaining ? `Resend code in ${remaining}s` : "Resend code"}
+            </button>
+            <button type="button" className="underline" disabled={busy} onClick={() => {
+              setStep("start");
+              setCode("");
+              setPassword("");
+              setError(null);
+              setCodeNotice("");
+            }}>Change email</button>
+          </div>
+          {codeNotice ? <p role="status" className="text-xs">{codeNotice}</p> : null}
         </form>
       )}
 

@@ -267,6 +267,12 @@ def main(argv: list[str] | None = None) -> int:
     except (GitHubError, OSError, ValueError) as exc:
         print(f"graphweave-github-trace: {exc}", file=sys.stderr)
         return 1
+    counts = trace.metrics
+    source_scope = f"source file sampling enabled (up to {args.max_source_files} files)" if args.source else "source file sampling off"
+    print(
+        f"Coverage: {counts['pull_requests']} pull requests, {counts['issues']} issues, "
+        f"{counts['commits']} commits; {source_scope}."
+    )
     print(trace.answer)
     print(f"Wrote {destination} (v4; {len(trace.items)} nodes, {len(trace.edges)} edges)")
     print(f"Report for your agent: {report}")
