@@ -56,6 +56,8 @@ import asyncio
 import hashlib
 import logging
 import os
+from concurrent.futures import Future
+from threading import Lock
 from contextlib import asynccontextmanager, closing
 from dataclasses import asdict
 from pathlib import Path
@@ -491,6 +493,10 @@ def _user_backend(user: str):
     return openrouter.client_for(user, ANSWER_TIMEOUT_SECONDS)
 
 
+_summary_lock = Lock()
+_pending_summaries: dict[tuple[str, str, str], Future[dict]] = {}
+
+
 @model_router.post(
     "/summarize",
     response_model=SummaryRead,
@@ -506,10 +512,37 @@ def summarize(
     text = (req.text or "").strip()[:SUMMARY_TEXT_MAX_CHARS]
     if not text:
         return {"summary": "", "cached": False}
-    return _cached_completion(
-        SUMMARY_CACHE, _summary_key(req.key, text), SUMMARY_PROMPT + text, "summary",
-        max_tokens=SUMMARY_MAX_TOKENS, user=user,
-    )
+    def generate() -> dict:
+        return _cached_completion(
+            SUMMARY_CACHE, _summary_key(req.key, text), SUMMARY_PROMPT + text, "summary",
+            max_tokens=SUMMARY_MAX_TOKENS, user=user,
+        )
+
+    if user is None:
+        return generate()
+
+    key = (user, openrouter.configured_model(), _summary_key("", text))
+    with _summary_lock:
+        pending = _pending_summaries.get(key)
+        leader = pending is None
+        if pending is None:
+            pending = Future()
+            _pending_summaries[key] = pending
+
+    if not leader:
+        return pending.result()
+
+    try:
+        result = generate()
+        pending.set_result(result)
+        return result
+    except Exception as error:
+        pending.set_exception(error)
+        raise
+    finally:
+        with _summary_lock:
+            _pending_summaries.pop(key, None)
+
 
 
 @model_router.post(

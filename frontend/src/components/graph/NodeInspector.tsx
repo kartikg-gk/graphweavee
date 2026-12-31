@@ -41,31 +41,31 @@ export function NodeInspector({ node, activeGraphId, maxHeight, onClose, summari
   const clamp = (value: number) => Math.min(Math.max(MIN_HEIGHT, value), maximum);
 
   useEffect(() => {
-    const current = ++requestRef.current;
     setSummary(undefined);
     setSummaryFailed(false);
-    if (!sourceText || !summarize) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    void summarize(node.id, sourceText)
-      .then((response) => {
-        if (requestRef.current !== current) return;
-        if (response.error || response.summary.trim() === "") {
-          setSummaryFailed(true);
-          return;
-        }
-        setSummary(response.summary);
-      })
-      .catch(() => {
-        if (requestRef.current === current) setSummaryFailed(true);
-      })
-      .finally(() => {
-        if (requestRef.current === current) setLoading(false);
-      });
+    setLoading(false);
     return () => { requestRef.current += 1; };
   }, [node.id, sourceText, summarize]);
+
+  async function requestSummary() {
+    if (!sourceText || !summarize || loading) return;
+    const current = ++requestRef.current;
+    setLoading(true);
+    setSummaryFailed(false);
+    try {
+      const response = await summarize(node.id, sourceText);
+      if (requestRef.current !== current) return;
+      if (response.error || !response.summary.trim()) {
+        setSummaryFailed(true);
+        return;
+      }
+      setSummary(response.summary);
+    } catch {
+      if (requestRef.current === current) setSummaryFailed(true);
+    } finally {
+      if (requestRef.current === current) setLoading(false);
+    }
+  }
 
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
@@ -129,10 +129,14 @@ export function NodeInspector({ node, activeGraphId, maxHeight, onClose, summari
             )}
         </section>
         <section className="inspector-section">
-          <h3 className="inspector-title"><FileText size={16} /> Summary</h3>
-          {loading ? <div className="space-y-2" role="status" aria-live="polite" aria-label="Loading summary"><div className="h-3 w-full animate-pulse rounded-sm bg-raised" /><div className="h-3 w-5/6 animate-pulse rounded-sm bg-raised" /><div className="h-3 w-2/3 animate-pulse rounded-sm bg-raised" /></div>
-            : !sourceText ? <p className="text-sm text-ink-dim">No summary for this node</p>
-              : <p className={cn("text-sm leading-6 text-ink-dim", summaryFailed && "line-clamp-6")}>{!summarize || summaryFailed ? sourceText : summary}</p>}
+          <h3 className="inspector-title"><FileText size={16} /> Evidence</h3>
+          <p className="text-sm leading-6 text-ink-dim">{summary ?? sourceText ?? "No excerpt available"}</p>
+          {sourceText && summarize && !summary ? (
+            <button type="button" className="page-action mt-2" disabled={loading} onClick={() => void requestSummary()}>
+              {loading ? "Summarizing…" : "Summarize"}
+            </button>
+          ) : null}
+          {summaryFailed ? <p role="alert" className="mt-2 text-xs text-red">Could not generate a summary.</p> : null}
         </section>
         <section className="inspector-section">
           <h3 className="inspector-title"><Info size={16} /> Metadata</h3>
