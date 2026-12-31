@@ -679,6 +679,25 @@ def test_a_streamed_answer_arrives_in_parts_and_is_cached(client, model):
     assert again == {"answer": "Ada fixed it.", "cached": True}
 
 
+def test_closing_an_answer_stream_releases_the_upstream_response(monkeypatch):
+    from src.api import app as api_app
+
+    closed = []
+
+    def upstream():
+        try:
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="partial"))])
+            pytest.fail("A cancelled stream must not read another token")
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(api_app, "_ask", lambda *args, **kwargs: upstream())
+    stream = api_app._stream_completion("prompt", 8)
+    assert next(stream) == "partial"
+    stream.close()
+    assert closed == [True]
+
+
 def test_a_stream_with_no_context_says_so(client, model):
     assert client.post("/api/answer/stream", json={"query": "q", "context": ""}).text == (
         "Nothing relevant was retrieved for this question.")

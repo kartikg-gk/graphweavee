@@ -102,6 +102,7 @@ function Connection({ userId }: { userId: string | null }) {
       {busy ? <p role="status" className="text-ink-muted">Checking connection…</p> : null}
       {status?.enabled === false ? <p className="text-ink-muted">Connections are unavailable on this deployment.</p> : null}
       {message || status?.connected ? <p role="status" className="text-ink-dim">{message || "Connected to OpenRouter"}</p> : null}
+      {status?.connected ? <Link className="inline-block underline" to="/">Back to your question</Link> : null}
       {error ? <p role="alert" className="text-red">{error}</p> : null}
     </section>
   );

@@ -107,6 +107,8 @@ def test_two_connected_accounts_stream_and_keep_separate_history(tmp_path, monke
             response = api.post("/api/answer/stream", json=stream_payload, headers=headers)
             assert response.status_code == 200, response.text
             events = [json.loads(line) for line in response.text.splitlines()]
+            saved_record = events[-1].pop("record")
+            assert saved_record["answer_status"] == "complete"
             assert events == [
                 {"type": "token", "text": f"Answer billed to {user}."}, {"type": "done", "text": "", "saved": True},
             ], model_errors

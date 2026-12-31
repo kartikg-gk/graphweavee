@@ -41,3 +41,50 @@ test('a streamed answer can report that its trace is already saved', async () =>
   };
   assert.deepEqual(await api.streamAnswer('q', 'ctx', () => {}, 'existing-trace'), { text: 'final', saved: true });
 });
+
+test('saved evidence is visible before a subgraph failure', async () => {
+  const run = {
+    query: 'What changed?',
+    answer: 'A saved answer.',
+    response: {
+      results: [{id: 'issue:12', label: 'Saved issue', type: 'ISSUE', documents: [], page_content: 'Evidence'}],
+      trace_log: { execution_path: { linked_seeds: [], vector_seeds: [], graph_hops: [] } },
+      context: '',
+    },
+  };
+  let preview;
+  globalThis.fetch = async () => {
+    assert.equal(preview.graph.nodes[0].label, 'Saved issue');
+    return new Response('{}', {status: 503});
+  };
+  await assert.rejects(api.traceFromDemoRun(run, trace => { preview = trace; }), /503/);
+  assert.equal(preview?.query, run.query);
+  assert.equal(preview.graph.nodes[0].label, 'Saved issue');
+});
+
+test('abort signals reach graph retrieval and the answer stream', async () => {
+  const controller = new AbortController();
+  const paths = [];
+  globalThis.fetch = async (url, { signal }) => {
+    paths.push(url);
+    assert.equal(signal, controller.signal);
+    signal.throwIfAborted();
+    throw new DOMException('Stopped', 'AbortError');
+  };
+  await assert.rejects(api.runTraceQuery('q', undefined, undefined, controller.signal), {name: 'AbortError'});
+  await assert.rejects(api.streamAnswer('q', 'context', () => {}, undefined, controller.signal), {name: 'AbortError'});
+  assert.equal(paths.length, 2);
+});
+
+test('saved history can render without fetching its unavailable graph', async () => {
+  globalThis.fetch = async () => { assert.fail('unexpected graph request'); };
+  const record = {
+    id: 'saved', query: 'What changed?',
+    graph_payload: { results: [{ id: 'issue:12', label: 'Saved issue', type: 'ISSUE', documents: [], page_content: 'Evidence' }] },
+    execution_plan: { execution_path: { linked_seeds: [], vector_seeds: [], graph_hops: [] } },
+  };
+  let preview;
+  await api.hydrateTraceFromLog(record, trace => { preview = trace; }, false);
+  assert.equal(preview.traceId, 'saved');
+  assert.equal(preview.graph.nodes[0].label, 'Saved issue');
+});

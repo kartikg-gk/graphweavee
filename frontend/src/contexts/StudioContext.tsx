@@ -6,11 +6,10 @@ import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
 import {
-  API_BASE, ApiError, createSession, loadDemoRuns, traceFromDemoRun, type DemoRun, fetchGraphs, fetchSessionTraces, fetchSuggestions,
+  API_BASE, ApiError, createSession, loadDemoRuns, traceFromDemoRun, type DemoRun, fetchGraphs, fetchTrace, fetchSessionTraces, fetchSuggestions,
   hydrateTraceFromLog, listSessions, runTraceQuery, saveTraceAnswer, streamAnswer, switchGraph as switchGraphApi,
   type ApiGraph, type SessionSummary, type Suggestion, type TraceRecord,
 } from "@/lib/api";
-import { sampleTrace } from "@/lib/sampleTrace";
 import type { CitationFocusRequest } from "@/components/graph/GraphWorkspace";
 import type { TraceState } from "@/types/trace";
 
@@ -66,6 +65,8 @@ interface StudioContextValue {
   suggestionQueries: string[];
   /** Signed out while asking needs an account: only recorded runs open. */
   demoMode: boolean;
+  queryFailure: { query: string; message: string } | null;
+  evidenceNotice: string | null;
   recents: string[];
   graphs: ApiGraph[];
   activeGraphId: string | null;
@@ -84,6 +85,13 @@ interface StudioContextValue {
   citationFocus: CitationFocusRequest | null;
   theme: "dark" | "light";
   runQuery: (query: string) => Promise<void>;
+  queryRunning: boolean;
+  historyNotice: string | null;
+  retrySave: (() => Promise<void>) | null;
+  savingHistory: boolean;
+  hasOlderTraces: boolean;
+  loadOlderTraces: () => Promise<void>;
+  stopQuery: () => void;
   openDemo: (run: DemoRun) => Promise<void>;
   focusCitation: (nodeId: string) => void;
   changeGraph: (id: string) => Promise<void>;
@@ -111,6 +119,8 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
   const [retrieving, setRetrieving] = useState(false);
   const retrievingRef = useRef(false);
   const [answer, setAnswer] = useState<string | null>(null);
+  const [queryFailure, setQueryFailure] = useState<StudioContextValue["queryFailure"]>(null);
+  const [evidenceNotice, setEvidenceNotice] = useState<string | null>(null);
   const [answerStreaming, setAnswerStreaming] = useState(false);
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [recents, setRecents] = useState<string[]>(initialRecents);
@@ -125,6 +135,13 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const activeSessionRef = useRef<string | null>(null);
+  const [olderCursor, setOlderCursor] = useState<string | null>(null);
+  const [historyNotice, setHistoryNotice] = useState<string | null>(null);
+  const [pendingSave, setPendingSave] = useState<{
+    query: string; text: string; sessionId?: string; traceId?: string | null; graphId: string | null;
+  } | null>(null);
+  const [savingHistory, setSavingHistory] = useState(false);
+  const saveInProgress = useRef(false);
   const [activeTraces, setActiveTraces] = useState<TraceRecord[]>([]);
   const [tracesLoading, setTracesLoading] = useState(false);
   const [tracesError, setTracesError] = useState<string | null>(null);
@@ -145,21 +162,43 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
     return () => { cancelled = true; };
   }, [demoMode, demoRuns.length]);
 
-  const bumpEpoch = useCallback(() => ++queryEpoch.current, []);
+  const queryController = useRef<AbortController | null>(null);
+  const [queryRunning, setQueryRunning] = useState(false);
+  const bumpEpoch = useCallback(() => {
+    queryController.current?.abort();
+    queryController.current = null;
+    setQueryRunning(false);
+    return ++queryEpoch.current;
+  }, []);
+
+  const stopQuery = useCallback(() => {
+    if (!queryController.current) return;
+    bumpEpoch();
+    retrievingRef.current = false;
+    setRetrieving(false);
+    setAnswer(null);
+    setAnswerStreaming(false);
+    setEvidenceNotice("Request stopped.");
+  }, [bumpEpoch]);
+
+  useEffect(() => () => queryController.current?.abort(), []);
 
   useEffect(() => {
     activeSessionRef.current = activeSessionId;
   }, [activeSessionId]);
 
   useEffect(() => {
-    ++queryEpoch.current;
+    bumpEpoch();
     ++sessionGeneration.current;
     ++traceGeneration.current;
     retrievingRef.current = false;
     activeSessionRef.current = null;
+    setHistoryNotice(null);
+    setPendingSave(null);
     setSessions([]);
     setActiveSessionId(null);
     setActiveTraces([]);
+    setOlderCursor(null);
     setSessionsError(null);
     setTracesError(null);
     setSessionsLoading(false);
@@ -168,7 +207,7 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
     setAnswerStreaming(false);
     setAnswer(null);
     setCitationFocus(null);
-  }, [identity.ready, identity.userId]);
+  }, [bumpEpoch, identity.ready, identity.userId]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -244,16 +283,69 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
     });
   }, []);
 
+  const retrySave = useCallback(async () => {
+    if (!pendingSave || saveInProgress.current) return;
+    if (!pendingSave.traceId && pendingSave.graphId !== activeGraphId) {
+      setHistoryNotice("Select the original graph to save this answer.");
+      return;
+    }
+    const epoch = queryEpoch.current;
+    saveInProgress.current = true;
+    setSavingHistory(true);
+    try {
+      let sessionId = pendingSave.sessionId;
+      let traceId = pendingSave.traceId;
+      if (!traceId) {
+        if (!sessionId) {
+          const session = await createSession(pendingSave.query.slice(0, 30), identity.email ?? undefined);
+          if (epoch !== queryEpoch.current) return;
+          sessionId = session.id;
+          setSessions((rows) => [session, ...rows]);
+          setPendingSave({ ...pendingSave, sessionId });
+        }
+        const result = await fetchTrace(pendingSave.query, sessionId);
+        if (epoch !== queryEpoch.current) return;
+        traceId = result.trace_id;
+        if (!traceId) throw new Error("History storage is still unavailable.");
+        setPendingSave({ ...pendingSave, sessionId, traceId });
+      }
+      const record = await saveTraceAnswer(traceId, pendingSave.text);
+      if (epoch !== queryEpoch.current) return;
+      if (activeSessionRef.current === record.session_id) {
+        setActiveTraces((rows) => [record, ...rows.filter((row) => row.id !== record.id)]);
+      }
+      setPendingSave(null);
+      setHistoryNotice("Answer saved.");
+    } catch {
+      if (epoch === queryEpoch.current) setHistoryNotice("The answer is still unsaved. You can copy it or retry.");
+    } finally {
+      saveInProgress.current = false;
+      setSavingHistory(false);
+    }
+  }, [activeGraphId, identity.email, pendingSave]);
+
   const runQuery = useCallback(async (rawQuery: string, recordedRun?: DemoRun) => {
     const query = rawQuery.trim();
     if (!query || retrievingRef.current || graphSwitchingRef.current) return;
     const epoch = bumpEpoch();
+    const controller = new AbortController();
+    queryController.current = controller;
+    setQueryRunning(true);
+    const finishQuery = () => {
+      if (queryController.current !== controller) return;
+      queryController.current = null;
+      setQueryRunning(false);
+    };
     retrievingRef.current = true;
     setRetrieving(true);
     setAnswer(null);
     setAnswerStreaming(false);
     setGraphSwitching(false);
     setCitationFocus(null);
+    setQueryFailure(null);
+    setEvidenceNotice(null);
+    setHistoryNotice(null);
+    setPendingSave(null);
     rememberRecent(query);
 
     if (demoMode || recordedRun) {
@@ -262,11 +354,15 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
       try {
         if (!demo) {
           const message = "Sign in to ask your own questions. Until then, try one of the demo runs.";
-          setAnswer(message);
+          setQueryFailure({ query, message });
           toast("Sign in to ask your own questions", { action: { label: "Sign in", onClick: () => navigate("/sign-in") } });
           return;
         }
-        const demoTrace = await traceFromDemoRun(demo);
+        const demoTrace = await traceFromDemoRun(demo, (preview) => {
+          if (epoch !== queryEpoch.current) return;
+          setTrace(preview);
+          setAnswer(demo.answer);
+        }, controller.signal);
         if (epoch !== queryEpoch.current) return;
         setTrace(demoTrace);
         setAnswer(demo.answer);
@@ -275,6 +371,7 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
         console.error("[graphweave] Demo run failed", error);
         setAnswer("Backend unreachable — the demo run could not load its graph.");
       } finally {
+        finishQuery();
         if (epoch === queryEpoch.current) {
           retrievingRef.current = false;
           setRetrieving(false);
@@ -293,13 +390,15 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
         setActiveSessionId(created.id);
         setSessions((current) => [created, ...current.filter((item) => item.id !== created.id)]);
       } catch (error) {
-        if (epoch === queryEpoch.current) console.error("[graphweave] Session creation failed", error);
+        if (epoch === queryEpoch.current) {
+          console.error("[graphweave] Session creation failed", error);
+          setHistoryNotice("History unavailable. You can still copy your answer.");
+        }
       }
       if (epoch !== queryEpoch.current) return;
     }
 
-    // Set when the trace fails after the answer started: the failure message
-    // and sample trace then own the panel, and the stream must not overwrite them.
+    // Stop updates from an answer stream when its trace fails.
     let abandoned = false;
     try {
       // The answer needs only the trace's context, not the subgraph, so it
@@ -308,27 +407,26 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
       const current = () => epoch === queryEpoch.current && !abandoned;
       const startAnswer = (context: string, traceId?: string | null) => {
         if (epoch !== queryEpoch.current || !context?.trim()) return;
+        if (historyEnabled && !traceId) setHistoryNotice("History unavailable. You can still copy your answer.");
         setAnswer("");
         setAnswerStreaming(true);
         answering = streamAnswer(query, context, (text) => {
           if (current()) setAnswer(text);
-        }, traceId)
-          .then(async ({ text: completedAnswer, saved }) => {
-            if (sessionId && traceId) {
-              try {
-                if (saved) {
-                  const traces = await fetchSessionTraces(sessionId);
-                  if (current()) setActiveTraces(traces);
-                } else {
-                  const record = await saveTraceAnswer(traceId, completedAnswer);
-                  if (current()) setActiveTraces((rows) => [record, ...rows.filter((row) => row.id !== record.id)]);
-                }
-              } catch (error) {
-                console.error("[graphweave] History update failed", error);
-                toast.error(saved ? "Answer saved. History could not be refreshed." : "Answer shown, but it could not be saved to history.");
+        }, traceId, controller.signal)
+          .then(async ({ text: completedAnswer, saved, record }) => {
+            if (!current() || !historyEnabled) return completedAnswer;
+            try {
+              const stored = record ?? (traceId && !saved ? await saveTraceAnswer(traceId, completedAnswer) : undefined);
+              if (!current()) return completedAnswer;
+              if (stored && activeSessionRef.current === stored.session_id) {
+                setActiveTraces((rows) => [stored, ...rows.filter((row) => row.id !== stored.id)]);
               }
-            } else if (sessionId) {
-              toast.error("Answer shown, but this trace could not be saved to history.");
+              if (!saved && !stored) throw new Error("History unavailable");
+            } catch {
+              if (current()) {
+                setPendingSave({ query, text: completedAnswer, sessionId, traceId, graphId: activeGraphId });
+                setHistoryNotice("Answer could not be saved. Copy it or retry saving.");
+              }
             }
             return completedAnswer;
           })
@@ -337,6 +435,7 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
               console.error("[graphweave] Answer stream failed", error);
               setAnswer(null);
               const message = error instanceof Error ? error.message : "Answer generation stopped before completion.";
+              setQueryFailure({ query, message });
               if (error instanceof ApiError && error.status === 428) {
                 toast.error(message, { action: { label: "Settings", onClick: () => navigate("/settings") } });
               } else {
@@ -349,7 +448,7 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
             if (current()) setAnswerStreaming(false);
           });
       };
-      const nextTrace = await runTraceQuery(query, sessionId, startAnswer);
+      const nextTrace = await runTraceQuery(query, sessionId, startAnswer, controller.signal);
       if (epoch !== queryEpoch.current) return;
       setTrace(nextTrace);
       setRetrieving(false);
@@ -358,26 +457,30 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
     } catch (error) {
       if (epoch !== queryEpoch.current) return;
       abandoned = true;
+      controller.abort();
       setAnswerStreaming(false);
       if (error instanceof ApiError && error.status === 401) {
         // Not an outage: questions need an account when sign-in is on.
         const message = "Sign in to ask questions.";
-        setAnswer(message);
+        setQueryFailure({ query, message });
+        setAnswer(null);
+        setTrace(EMPTY_TRACE);
         toast(message, { action: { label: "Sign in", onClick: () => navigate("/sign-in") } });
         return;
       }
       console.error("[graphweave] Trace retrieval failed", error);
-      const message = "Backend unreachable — the sample trace is shown so the canvas stays usable.";
-      setTrace({ ...sampleTrace, id: `sample_failed_${epoch}_${Date.now()}`, query });
-      setAnswer(message);
-      toast.error(message);
+      setAnswer(null);
+      setTrace(EMPTY_TRACE);
+      const message = error instanceof Error ? error.message : "The query could not run.";
+      setQueryFailure({ query, message });
     } finally {
+      finishQuery();
       if (epoch === queryEpoch.current) {
         retrievingRef.current = false;
         setRetrieving(false);
       }
     }
-  }, [bumpEpoch, demoMode, demoRuns, historyEnabled, identity.email, navigate, rememberRecent]);
+  }, [activeGraphId, bumpEpoch, demoMode, demoRuns, historyEnabled, identity.email, navigate, rememberRecent]);
 
   const focusCitation = useCallback((nodeId: string) => {
     if (graphSwitchingRef.current) return;
@@ -408,6 +511,7 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
       setTrace(EMPTY_TRACE);
       setAnswer(null);
       setActiveTraces([]);
+    setOlderCursor(null);
       setCitationFocus(null);
       setGraphError(null);
       toast.success(`Switched to ${confirmed.label}`);
@@ -429,6 +533,9 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
     activeSessionRef.current = null;
     setActiveSessionId(null);
     setActiveTraces([]);
+    setOlderCursor(null);
+    setQueryFailure(null);
+    setEvidenceNotice(null);
     setTrace(EMPTY_TRACE);
     setAnswer(null);
     setRetrieving(false);
@@ -457,27 +564,20 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
   useEffect(() => { void loadSessionsNow(); }, [loadSessionsNow]);
 
   const hydrateRecord = useCallback(async (record: TraceRecord, epoch: number) => {
-    let restoringGraph = false;
+    setQueryFailure(null);
+    setEvidenceNotice(null);
     try {
-      if (record.graph_id && record.graph_id !== activeGraphId) {
-        if (!graphs.some((graph) => graph.id === record.graph_id)) {
-          throw new Error(`The graph used by this trace is unavailable: ${record.graph_id}`);
-        }
-        restoringGraph = true;
-        graphSwitchingRef.current = true;
-        setGraphSwitching(true);
-        const confirmed = await switchGraphApi(record.graph_id);
+      // A saved trace can still be read after its original graph is removed.
+      const matchingGraph = !record.graph_id || record.graph_id === activeGraphId;
+      const hydrated = await hydrateTraceFromLog(record, (preview) => {
         if (epoch !== queryEpoch.current) return;
-        setActiveGraphId(confirmed.active);
-        setGraphs((current) => current.map((graph) => ({
-          ...graph,
-          active: graph.id === confirmed.active,
-        })));
-        safeWrite(ACTIVE_GRAPH_KEY, confirmed.active);
-        setGraphError(null);
-        void loadSuggestionsNow();
+        setTrace(preview);
+        setAnswer(record.answer_status === "complete" ? record.answer : null);
+        navigate("/");
+      }, matchingGraph);
+      if (!matchingGraph && epoch === queryEpoch.current) {
+        setEvidenceNotice("Saved evidence is shown. Select the original graph to load any additional details.");
       }
-      const hydrated = await hydrateTraceFromLog(record);
       if (epoch !== queryEpoch.current) return;
       setTrace(hydrated);
       setAnswer(record.answer_status === "complete" ? record.answer : null);
@@ -485,19 +585,14 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
     } catch (error) {
       if (epoch !== queryEpoch.current) return;
       console.error("[graphweave] History hydration failed", error);
-      setTrace(EMPTY_TRACE);
-      toast.error(error instanceof Error ? error.message : "This trace cannot be restored.");
+      setEvidenceNotice("Saved evidence is shown. Extra graph details could not load.");
     } finally {
-      if (restoringGraph) {
-        graphSwitchingRef.current = false;
-        setGraphSwitching(false);
-      }
       if (epoch === queryEpoch.current) {
         retrievingRef.current = false;
         setRetrieving(false);
       }
     }
-  }, [activeGraphId, graphs, loadSuggestionsNow, navigate]);
+  }, [activeGraphId, navigate]);
 
   const selectSession = useCallback(async (id: string) => {
     if (graphSwitchingRef.current || !historyEnabled || !sessions.some((session) => session.id === id)) return;
@@ -506,6 +601,7 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
     activeSessionRef.current = id;
     setActiveSessionId(id);
     setActiveTraces([]);
+    setOlderCursor(null);
     setAnswer(null);
     setAnswerStreaming(false);
     setGraphSwitching(false);
@@ -515,19 +611,19 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
     retrievingRef.current = true;
     setRetrieving(true);
     try {
-      const records = await fetchSessionTraces(id);
+      const { records, next } = await fetchSessionTraces(id);
       if (epoch !== queryEpoch.current) return;
-      const original = [...records].sort((a, b) => a.created_at.localeCompare(b.created_at));
-      setActiveTraces([...original].reverse());
+      setOlderCursor(next);
+      setActiveTraces(records);
       setTracesLoading(false);
-      if (original.length === 0) {
+      if (records.length === 0) {
         setTrace(EMPTY_TRACE);
         setRetrieving(false);
         retrievingRef.current = false;
         navigate("/");
         return;
       }
-      await hydrateRecord(original[original.length - 1], epoch);
+      await hydrateRecord(records[0], epoch);
     } catch (error) {
       if (epoch !== queryEpoch.current) return;
       setTracesError(error instanceof Error ? error.message : "Unable to load traces");
@@ -550,7 +646,7 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
     await hydrateRecord(record, epoch);
   }, [bumpEpoch, hydrateRecord]);
 
-  const refreshActiveTraces = useCallback(async () => {
+  const loadTracePage = useCallback(async (before?: string) => {
     if (graphSwitchingRef.current) return;
     const sessionId = activeSessionRef.current;
     if (!historyEnabled || !sessionId) return;
@@ -558,15 +654,21 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
     setTracesLoading(true);
     setTracesError(null);
     try {
-      const records = await fetchSessionTraces(sessionId);
+      const { records, next } = await fetchSessionTraces(sessionId, before);
       if (generation !== traceGeneration.current || sessionId !== activeSessionRef.current) return;
-      setActiveTraces([...records].sort((a, b) => b.created_at.localeCompare(a.created_at)));
+      setOlderCursor(next);
+      setActiveTraces((rows) => before ? [...rows, ...records.filter((record) => !rows.some((row) => row.id === record.id))] : records);
     } catch (error) {
       if (generation === traceGeneration.current) setTracesError(error instanceof Error ? error.message : "Unable to load traces");
     } finally {
       if (generation === traceGeneration.current) setTracesLoading(false);
     }
   }, [historyEnabled]);
+
+  const refreshActiveTraces = useCallback(() => loadTracePage(), [loadTracePage]);
+  const loadOlderTraces = useCallback(async () => {
+    if (olderCursor && !tracesLoading) await loadTracePage(olderCursor);
+  }, [loadTracePage, olderCursor, tracesLoading]);
 
   const suggestionQueries = demoMode
     ? demoRuns.map((run) => run.query)
@@ -577,17 +679,19 @@ export function StudioProvider({ children, identity = { userId: null, email: nul
   const value = useMemo<StudioContextValue>(() => ({
     trace, retrieving, answer, answerStreaming, suggestions, suggestionQueries, recents,
     graphs, activeGraphId, graphsLoading, graphError, graphSwitching,
-    identity, historyEnabled, demoMode, sessions, sessionsLoading, sessionsError,
+    identity, historyEnabled, demoMode, queryFailure, evidenceNotice, sessions, sessionsLoading, sessionsError,
     activeSessionId, activeTraces, tracesLoading, tracesError, citationFocus, theme,
-    runQuery, openDemo: (run) => runQuery(run.query, run),
+    historyNotice, retrySave: pendingSave ? retrySave : null, savingHistory,
+    hasOlderTraces: Boolean(olderCursor), loadOlderTraces,
+    runQuery, queryRunning, stopQuery, openDemo: (run) => runQuery(run.query, run),
     focusCitation, changeGraph, newChat, loadSessionsNow, selectSession,
     selectTrace, refreshActiveTraces, toggleTheme: () => setTheme((current) => current === "dark" ? "light" : "dark"),
     apiBase: API_BASE,
   }), [
     activeGraphId, activeSessionId, activeTraces, answer, answerStreaming, changeGraph,
-    citationFocus, focusCitation, graphError, graphSwitching, graphs, graphsLoading,
-    historyEnabled, identity, loadSessionsNow, newChat, recents, refreshActiveTraces,
-    retrieving, runQuery, selectSession, selectTrace, sessions, sessionsError,
+    citationFocus, evidenceNotice, focusCitation, graphError, graphSwitching, graphs, graphsLoading,
+    historyEnabled, historyNotice, identity, loadOlderTraces, loadSessionsNow, olderCursor, pendingSave, retrySave, savingHistory, newChat, recents, refreshActiveTraces,
+    queryFailure, queryRunning, retrieving, runQuery, stopQuery, selectSession, selectTrace, sessions, sessionsError,
     sessionsLoading, suggestionQueries, suggestions, demoMode, theme, trace, tracesError, tracesLoading,
   ]);
 

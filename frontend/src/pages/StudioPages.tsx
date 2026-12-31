@@ -27,7 +27,7 @@ function TraceRow({ record, onClick, disabled }: { record: TraceRecord; onClick:
 }
 
 export function TracesPage() {
-  const { identity, historyEnabled, activeSessionId, activeTraces, tracesLoading, tracesError, graphSwitching, refreshActiveTraces, selectTrace } = useStudio();
+  const { identity, historyEnabled, activeSessionId, activeTraces, tracesLoading, tracesError, graphSwitching, refreshActiveTraces, selectTrace, hasOlderTraces, loadOlderTraces } = useStudio();
   useEffect(() => { void refreshActiveTraces(); }, [refreshActiveTraces]);
   return <PageFrame title="Traces" action={historyEnabled && activeSessionId ? <button type="button" className="page-action" disabled={graphSwitching} onClick={() => void refreshActiveTraces()}><RotateCw size={15} /> Refresh</button> : undefined}>
     {!identity.ready ? <p className="p-5 text-sm text-ink-dim" role="status" aria-live="polite">Loading account…</p>
@@ -37,6 +37,7 @@ export function TracesPage() {
           : tracesError ? <p className="p-5 text-sm text-red" role="alert">{tracesError}</p>
             : activeTraces.length === 0 ? <p className="p-5 text-sm text-ink-dim">No traces in this session.</p>
               : activeTraces.map((record) => <TraceRow key={record.id} record={record} disabled={graphSwitching} onClick={() => void selectTrace(record)} />)}
+    {hasOlderTraces ? <button type="button" className="page-action m-4" disabled={tracesLoading || graphSwitching} onClick={() => void loadOlderTraces()}>Load more</button> : null}
   </PageFrame>;
 }
 

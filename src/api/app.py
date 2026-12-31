@@ -56,10 +56,11 @@ import asyncio
 import hashlib
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from dataclasses import asdict
 from pathlib import Path
 
+from anyio import CancelScope, to_thread
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
@@ -415,8 +416,10 @@ def _stream_completion(prompt: str, max_tokens: int, *, backend=None):
     options = {"stream": True}
     if backend:
         options["backend"] = backend
+    stream = None
     try:
-        for chunk in _ask(prompt, max_tokens, **options):
+        stream = _ask(prompt, max_tokens, **options)
+        for chunk in stream:
             try:
                 piece = chunk.choices[0].delta.content or ""
             except (AttributeError, IndexError):
@@ -424,8 +427,13 @@ def _stream_completion(prompt: str, max_tokens: int, *, backend=None):
             if piece:
                 yield piece
     finally:
-        if backend:
-            backend[0].close()
+        try:
+            close_stream = getattr(stream, "close", None)
+            if close_stream:
+                close_stream()
+        finally:
+            if backend:
+                backend[0].close()
 
 
 def _cached_completion(
@@ -527,6 +535,15 @@ def answer(
     )
 
 
+class _AnswerStreamingResponse(StreamingResponse):
+    async def stream_response(self, send):
+        try:
+            await super().stream_response(send)
+        finally:
+            with CancelScope(shield=True):
+                await self.body_iterator.aclose()
+
+
 @model_router.post("/answer/stream")
 @limiter.limit(LLM_RATE_LIMIT)
 def answer_stream(
@@ -546,22 +563,22 @@ def answer_stream(
     backend = _user_backend(user) if user is not None and prompt else None
 
     def pieces():
-        def emit(kind: str, value: str = "", **fields: bool) -> str:
+        def emit(kind: str, value: str = "", **fields) -> str:
             if req.stream_events:
                 import json
 
-                return json.dumps({"type": kind, "text": value, **fields}) + "\n"
+                return json.dumps({"type": kind, "text": value, **fields}, default=str) + "\n"
             return value
 
         def finish(answer_text: str) -> str:
             if req.trace_id is None:
                 return emit("done")
             try:
-                history_module.save_trace_answer(owner, req.trace_id, answer_text, query=req.query)
+                record = history_module.save_trace_answer(owner, req.trace_id, answer_text, query=req.query)
             except Exception as exc:  # noqa: BLE001 - the response has already begun
                 logger.error("could not save the completed stream to history (%s)", type(exc).__name__)
-                return emit("error", "The answer could not be saved to history.")
-            return emit("done", saved=True)
+                return emit("done", saved=False)
+            return emit("done", saved=True, record=asdict(record))
 
         if remembered is not None or prompt is None:
             answer_text = NO_CONTEXT_ANSWER if remembered is None else remembered
@@ -573,9 +590,10 @@ def answer_stream(
         try:
             stream = (_stream_completion(prompt, ANSWER_MAX_TOKENS, backend=backend)
                       if backend else _stream_completion(prompt, ANSWER_MAX_TOKENS))
-            for piece in stream:
-                sent.append(piece)
-                yield emit("token", piece)
+            with closing(stream):
+                for piece in stream:
+                    sent.append(piece)
+                    yield emit("token", piece)
         except Exception as exc:  # noqa: BLE001 - the response has already begun
             message = openrouter.safe_model_error(exc) if backend else STREAM_FAILED_ANSWER
             if not backend:
@@ -594,8 +612,20 @@ def answer_stream(
         elif req.stream_events:
             yield emit("error", STREAM_FAILED_ANSWER)
 
-    return StreamingResponse(
-        pieces(),
+    async def send_pieces():
+        iterator = pieces()
+        try:
+            while True:
+                piece = await to_thread.run_sync(next, iterator, None)
+                if piece is None:
+                    break
+                yield piece
+        finally:
+            with CancelScope(shield=True):
+                await to_thread.run_sync(iterator.close)
+
+    return _AnswerStreamingResponse(
+        send_pieces(),
         media_type="application/x-ndjson" if req.stream_events else "text/plain; charset=utf-8",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
