@@ -22,8 +22,9 @@ export function HomePage() {
   const { commandInputRef, focusRequest } = useOutletContext<ShellOutletContext>();
   const {
     trace, retrieving, answer, answerStreaming, suggestionQueries, demoMode, runQuery,
-    activeGraphId, citationFocus, focusCitation, graphSwitching, identity, queryFailure, evidenceNotice, queryRunning, stopQuery, historyNotice, retrySave, savingHistory,
+    graphs, activeGraphId, citationFocus, focusCitation, graphSwitching, identity, queryFailure, evidenceNotice, queryRunning, stopQuery, historyNotice, retrySave, savingHistory,
   } = useStudio();
+  const graph = graphs.find((item) => item.id === activeGraphId);
   const [query, setQuery] = useState(readDraft);
   const [connection, setConnection] = useState<OpenRouterStatus | null>(null);
   const [connectionError, setConnectionError] = useState(false);
@@ -78,6 +79,11 @@ export function HomePage() {
     <section className="dotted-canvas flex h-full min-w-0 flex-col bg-paper" aria-label="Graph workspace">
       <div className="border-b border-line bg-panel/95 px-3 py-3 md:px-5">
         <div className="mx-auto max-w-3xl">
+          <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-dim">
+            <span>{demoMode ? "Recorded demos" : graph ? `Searching ${graph.label}` : "No graph selected"}</span>
+            <Link className="underline" to="/graphs#local-repo">Use your own repo locally</Link>
+            <Link className="underline" to="/settings#openrouter-demo-title">Open a recorded demo</Link>
+          </div>
           <label className="flex h-11 items-center gap-3 rounded-md border border-line bg-paper px-3 text-ink-dim focus-within:border-blue focus-within:ring-1 focus-within:ring-blue">
             {retrieving ? <LoaderCircle size={17} className="animate-spin" aria-hidden="true" /> : <Search size={17} aria-hidden="true" />}
             <span className="sr-only">Query the graph</span>

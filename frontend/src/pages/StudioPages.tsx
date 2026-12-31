@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Check, GitBranch, History, LoaderCircle, MessageSquare, Plus, RotateCw } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
@@ -53,12 +53,25 @@ export function QueriesPage() {
 
 export function GraphsPage() {
   const { graphs, activeGraphId, graphsLoading, graphError, graphSwitching, changeGraph } = useStudio();
+  const [copyStatus, setCopyStatus] = useState("");
+  const localCommand = 'graphweave-github-trace owner/repo "What changed recently?"';
   return <PageFrame title="Graphs">
     {graphsLoading ? <p className="flex items-center gap-2 p-5 text-sm text-ink-dim" role="status" aria-live="polite"><LoaderCircle size={16} className="animate-spin" /> Loading graphs…</p>
       : graphError && graphs.length === 0 ? <p className="p-5 text-sm text-red" role="alert">{graphError}</p>
         : graphs.length === 0 ? <p className="p-5 text-sm text-ink-dim">No graphs available.</p>
           : graphs.map((graph) => <button key={graph.id} type="button" disabled={graphSwitching || graph.id === activeGraphId} className={rowClass} onClick={() => void changeGraph(graph.id)}><GitBranch size={17} className="shrink-0 text-blue" /><span className="min-w-0 flex-1"><span className="block truncate text-sm">{graph.label}</span><span className="block truncate font-mono text-[11px] text-ink-muted">{graph.id}</span></span>{graph.id === activeGraphId ? <span className="flex items-center gap-1 text-xs text-green"><Check size={14} /> Active</span> : null}</button>)}
     {graphError && graphs.length > 0 ? <p className="border-t border-line p-3 text-xs text-red" role="alert">{graphError}</p> : null}
+    <section id="local-repo" className="space-y-2 border-t border-line p-4">
+      <h2 className="font-semibold">Use your own repo locally</h2>
+      <p className="text-sm text-ink-dim">Install with <code>pip install graphweave</code>. Replace <code>owner/repo</code> with a public GitHub repo, then run:</p>
+      <code className="block break-all text-sm">{localCommand}</code>
+      <button type="button" className="page-action" onClick={async () => {
+        try { await navigator.clipboard.writeText(localCommand); setCopyStatus("Copied"); }
+        catch { setCopyStatus("Select and copy the command above."); }
+      }}>Copy command</button>
+      {copyStatus ? <span className="ml-2 text-xs" role="status">{copyStatus}</span> : null}
+      <p className="text-sm text-ink-dim">Open the resulting trace with <code>graphweave graphweave_out/trace_state.json</code>.</p>
+    </section>
   </PageFrame>;
 }
 

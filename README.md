@@ -2,7 +2,7 @@
 
 Most of what a retrieval step returns never makes it into the answer. You still pay for all of it: in tokens, in time, and in more places for the model to latch onto the wrong thing. Logs show what was fetched. They don't show what was used.
 
-graphweave shows both. It lays out everything a run retrieved as a map, then checks each item against the final answer and marks it **used** or **unused** by word overlap. No second model grades the evidence, no score is guessed, and nothing leaves your machine.
+graphweave shows both. It lays out everything a run retrieved as a map, then checks each item against the final answer and marks it **used** or **unused** by word overlap. The local viewer computes overlap on your machine. Hosted answers and optional verification send the question and relevant excerpts to the configured model provider.
 
 Point it at any public GitHub repository and ask a question to see it work.
 
