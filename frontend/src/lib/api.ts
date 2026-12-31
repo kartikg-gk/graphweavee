@@ -520,4 +520,3 @@ export async function hydrateTraceFromLog(record: TraceRecord, onPreview: (trace
   }
   return enrichRecordedTrace(record.query, response, onPreview);
 }
-
