@@ -185,6 +185,10 @@ def disconnect(user: str | None = Depends(billing_user)) -> Response:
     return Response(status_code=204)
 
 
+def configured_model() -> str:
+    return os.environ.get(MODEL_VARIABLE, "").strip() or DEFAULT_MODEL
+
+
 def client_for(user: str, timeout: float):
     from openai import OpenAI
 
@@ -193,7 +197,7 @@ def client_for(user: str, timeout: float):
         if connection is None:
             raise HTTPException(428, CONNECT_MESSAGE)
         key = _decrypted(connection.encrypted_key)
-    model = os.environ.get(MODEL_VARIABLE, "").strip() or DEFAULT_MODEL
+    model = configured_model()
     return OpenAI(base_url=BASE_URL, api_key=key, timeout=timeout, max_retries=0), model
 
 
